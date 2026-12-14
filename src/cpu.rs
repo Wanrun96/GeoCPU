@@ -1,0 +1,188 @@
+use crate::alu::same;
+use crate::program::{Literal, Op, ISA};
+use crate::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Program, Res, Vector};
+use std::collections::BTreeMap;
+
+#[derive(Default, Debug)]
+pub struct Cpu {
+    p: [Option<Point>; 16],
+    v: [Option<Vector>; 16],
+    d: [Option<Metres>; 16],
+    a: [Option<Degrees>; 16],
+    c: [Option<AreaVector>; 16],
+    n: [Option<Normal>; 16],
+    b: [Option<Bounds>; 16],
+    f: [Option<bool>; 16],
+    memory: BTreeMap<Point, Point>,
+    pc: usize,
+}
+
+fn read<T: Copy>(bank: &[Option<T>; 16], id: usize, name: char) -> Res<T> {
+    bank[id].ok_or_else(|| format!("uninitialized {name}{id}"))
+}
+
+impl Cpu {
+    pub fn point(&self, i: usize) -> Option<Point> {
+        self.p.get(i).copied().flatten()
+    }
+    pub fn vector(&self, i: usize) -> Option<Vector> {
+        self.v.get(i).copied().flatten()
+    }
+    pub fn distance(&self, i: usize) -> Option<Metres> {
+        self.d.get(i).copied().flatten()
+    }
+    pub fn angle(&self, i: usize) -> Option<Degrees> {
+        self.a.get(i).copied().flatten()
+    }
+    pub fn area_vector(&self, i: usize) -> Option<AreaVector> {
+        self.c.get(i).copied().flatten()
+    }
+    pub fn normal(&self, i: usize) -> Option<Normal> {
+        self.n.get(i).copied().flatten()
+    }
+    pub fn bounds(&self, i: usize) -> Option<Bounds> {
+        self.b.get(i).copied().flatten()
+    }
+    pub fn flag(&self, i: usize) -> Option<bool> {
+        self.f.get(i).copied().flatten()
+    }
+    pub fn pc(&self) -> usize {
+        self.pc
+    }
+    pub fn lookup(&self, address: Point) -> Option<Point> {
+        self.memory.get(&address).copied()
+    }
+
+    /// Bind an input point to an existing program without reassembling literals.
+    pub fn set_point(&mut self, i: usize, p: Point) -> Res<()> {
+        *self.p.get_mut(i).ok_or("expected P0..P15")? = Some(p);
+        Ok(())
+    }
+
+    /// Start at instruction zero and preserve registers and memory between runs.
+    pub fn run(
+        &mut self,
+        program: &Program,
+        mut trace: impl FnMut(usize, [u8; 4], &str),
+    ) -> Res<()> {
+        self.drive(program, |cpu, word| {
+            trace(cpu.pc, word, &cpu.trace_line(word))
+        })
+    }
+
+    /// Use the same execution path without building any trace strings.
+    pub fn run_quiet(&mut self, program: &Program) -> Res<()> {
+        self.drive(program, |_, _| {})
+    }
+
+    fn drive(&mut self, program: &Program, mut observe: impl FnMut(&Self, [u8; 4])) -> Res<()> {
+        self.pc = 0;
+        for &word in program.words() {
+            self.execute(word, program)
+                .map_err(|e| format!("line {}, pc {}: {e}", program.line(self.pc), self.pc))?;
+            observe(self, word);
+            self.pc += 1;
+        }
+        Ok(())
+    }
+
+    fn closest_address(&self, p: Point) -> Res<Point> {
+        let start = Point {
+            frame: p.frame,
+            mm: [i64::MIN; 3],
+        };
+        let end = Point {
+            frame: p.frame,
+            mm: [i64::MAX; 3],
+        };
+        GeoAlu::nearest(p, self.memory.range(start..=end).map(|(&key, _)| key))
+    }
+
+    fn execute(&mut self, word: [u8; 4], program: &Program) -> Res<()> {
+        let [opcode, out, x, packed] = word.map(usize::from);
+        let (y, z) = (packed & 0x0f, packed >> 4);
+        let p = |i| read(&self.p, i, 'P');
+        let v = |i| read(&self.v, i, 'V');
+        let n = |i| read(&self.n, i, 'N');
+        let op = ISA[opcode].0;
+        // The assembler enforces banks and literal tags. Each instruction completes
+        // all fallible reads and arithmetic before replacing its destination.
+        match op {
+            Op::Point | Op::Vector => {
+                let Literal::Xyz(frame, mm) = program.literal(word) else {
+                    unreachable!("verified literal")
+                };
+                if op == Op::Point {
+                    self.p[out] = Some(Point { frame, mm })
+                } else {
+                    self.v[out] = Some(Vector { frame, mm })
+                }
+            }
+            Op::Delta => self.v[out] = Some(GeoAlu::delta(p(x)?, p(y)?)?),
+            Op::Move => self.p[out] = Some(GeoAlu::translate(p(x)?, v(y)?)?),
+            Op::Dist => self.d[out] = Some(GeoAlu::distance(p(x)?, p(y)?)?),
+            Op::Store => {
+                let (address, value) = (p(out)?, p(x)?);
+                same(address.frame, value.frame)?;
+                self.memory.insert(address, value);
+            }
+            Op::Load => self.p[out] = Some(self.lookup(p(x)?).ok_or("unmapped coordinate")?),
+            Op::Angle => {
+                let Literal::Angle(degrees) = program.literal(word) else {
+                    unreachable!("verified literal")
+                };
+                self.a[out] = Some(degrees);
+            }
+            Op::Midpoint => self.p[out] = Some(GeoAlu::midpoint(p(x)?, p(y)?)?),
+            Op::AngleBetween => self.a[out] = Some(GeoAlu::angle(v(x)?, v(y)?)?),
+            Op::Cross => self.c[out] = Some(GeoAlu::cross(v(x)?, v(y)?)?),
+            Op::Normal => self.n[out] = Some(GeoAlu::normal(read(&self.c, x, 'C')?)?),
+            Op::Slope => self.a[out] = Some(GeoAlu::slope(n(x)?)),
+            Op::Aspect => self.a[out] = Some(GeoAlu::aspect(n(x)?)?),
+            Op::Rotate => self.v[out] = Some(GeoAlu::rotate(v(x)?, v(y)?, read(&self.a, z, 'A')?)?),
+            Op::Bound => self.b[out] = Some(GeoAlu::bounds(p(x)?, p(y)?)?),
+            Op::Inside => self.f[out] = Some(GeoAlu::inside(p(x)?, read(&self.b, y, 'B')?)?),
+            Op::Near => self.p[out] = Some(self.closest_address(p(x)?)?),
+            Op::Inclination => self.a[out] = Some(GeoAlu::inclination(p(x)?, p(y)?)?),
+            Op::Plane => self.n[out] = Some(GeoAlu::plane(p(x)?, p(y)?, p(z)?)?),
+        }
+        Ok(())
+    }
+
+    // Called only after a successful instruction. Keep the 0.1 trace stable.
+    fn trace_line(&self, word: [u8; 4]) -> String {
+        let [code, i, j, _] = word.map(usize::from);
+        let (op, name, banks) = ISA[code];
+        let value = match op {
+            Op::Store => format!("mem[P{i}] = P{j}"),
+            Op::Delta => format!("V{i} = {:?} mm", self.v[i].unwrap().mm),
+            _ => match banks.as_bytes()[0] {
+                b'P' => {
+                    let p = self.p[i].unwrap();
+                    format!("P{i} = F{} {:?} mm", p.frame, p.mm)
+                }
+                b'V' => {
+                    let v = self.v[i].unwrap();
+                    format!("V{i} = F{} {:?} mm", v.frame, v.mm)
+                }
+                b'D' => format!("D{i} = {:.6} m", self.d[i].unwrap().0),
+                b'A' => format!("A{i} = {:.6} deg", self.a[i].unwrap().0),
+                b'C' => {
+                    let c = self.c[i].unwrap();
+                    format!("C{i} = F{} {:?} mm^2", c.frame, c.mm2)
+                }
+                b'N' => {
+                    let n = self.n[i].unwrap();
+                    format!("N{i} = F{} {:.9?}", n.frame(), n.xyz())
+                }
+                b'B' => {
+                    let b = self.b[i].unwrap();
+                    format!("B{i} = F{} {:?} .. {:?} mm", b.frame, b.min_mm, b.max_mm)
+                }
+                b'F' => format!("F{i} = {}", self.f[i].unwrap()),
+                _ => unreachable!("unknown result bank"),
+            },
+        };
+        format!("{name:<7} {value}")
+    }
+}
