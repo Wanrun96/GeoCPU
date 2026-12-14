@@ -20,6 +20,10 @@ pub struct Metres(pub f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Degrees(pub f64);
 
+/// Radius in unsigned whole millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Radius(pub u32);
+
 /// Oriented area. A cross product cannot be used as a displacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AreaVector {
@@ -101,6 +105,13 @@ impl GeoAlu {
 
     pub fn distance(a: Point, b: Point) -> Res<Metres> {
         Ok(Metres(length(difference(a, b)?) / 1000.0))
+    }
+
+    /// Closed sphere. Integer comparison avoids a square root on the boundary.
+    pub fn within(p: Point, center: Point, radius: Radius) -> Res<bool> {
+        same(p.frame, center.frame)?;
+        let r = u128::from(radius.0);
+        Ok(squared_distance(p, center) <= (0, r * r))
     }
 
     /// Nearest millimetre, with exact half-millimetres rounded away from zero.
@@ -269,7 +280,7 @@ impl GeoAlu {
 
 // One difference fits u64, but three squares need up to 130 bits.
 // The carry and low word compare lexicographically without f64 rounding.
-fn squared_distance(a: Point, b: Point) -> (u8, u128) {
+pub(crate) fn squared_distance(a: Point, b: Point) -> (u8, u128) {
     let (mut carry, mut low) = (0u8, 0u128);
     for i in 0..3 {
         let d = u128::from(a.mm[i].abs_diff(b.mm[i]));

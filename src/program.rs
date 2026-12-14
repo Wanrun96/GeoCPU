@@ -1,4 +1,4 @@
-use crate::{Degrees, Res};
+use crate::{Degrees, Radius, Res};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -22,6 +22,12 @@ pub(crate) enum Op {
     Near,
     Inclination,
     Plane,
+    Radius,
+    Within,
+    Jump,
+    IfTrue,
+    IfFalse,
+    Halt,
 }
 
 // Wire opcode = row index. New encodings are appended to preserve existing programs.
@@ -46,12 +52,19 @@ pub(crate) const ISA: &[(Op, &str, &str)] = &[
     (Op::Near, "GNEAR", "PP"),           // 11
     (Op::Inclination, "GSLOPE", "APP"),  // 12
     (Op::Plane, "GNORMAL", "NPPP"),      // 13
+    (Op::Radius, "RADIUS", "R"),         // 14 + radius in millimetres
+    (Op::Within, "GWITHIN", "FPPR"),     // 15
+    (Op::Jump, "JMP", ""),               // 16 + label
+    (Op::IfTrue, "JTRUE", "F"),          // 17 + label
+    (Op::IfFalse, "JFALSE", "F"),        // 18 + label
+    (Op::Halt, "HALT", ""),              // 19
 ];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Literal {
     Xyz(u32, [i64; 3]),
     Angle(Degrees),
+    Radius(Radius),
 }
 
 /// Verified instructions plus the literal pool and diagnostic source map.
@@ -72,7 +85,8 @@ fn reg(s: &str, bank: char) -> Res<u8> {
 fn arity(op: Op, banks: &str) -> usize {
     match op {
         Op::Point | Op::Vector => 5,
-        Op::Angle => 2,
+        Op::Angle | Op::Radius => 2,
+        Op::Jump | Op::IfTrue | Op::IfFalse => banks.len() + 1,
         _ => banks.len(),
     }
 }
@@ -84,16 +98,44 @@ impl Program {
             pool: vec![],
             lines: vec![],
         };
+        let mut labels = std::collections::BTreeMap::new();
+        let mut relocations = Vec::new();
         for (i, line) in source.lines().enumerate() {
             let tokens: Vec<_> = line.split('#').next().unwrap().split_whitespace().collect();
             if tokens.is_empty() {
                 continue;
             }
+            if let Some(label) = tokens[0].strip_suffix(':') {
+                if tokens.len() != 1
+                    || label.is_empty()
+                    || !label.bytes().enumerate().all(|(j, b)| {
+                        b.is_ascii_alphabetic() || b == b'_' || (j > 0 && b.is_ascii_digit())
+                    })
+                {
+                    return Err(format!("line {}: invalid label definition", i + 1));
+                }
+                if labels.insert(label, out.code.len()).is_some() {
+                    return Err(format!("line {}: duplicate label {label}", i + 1));
+                }
+                continue;
+            }
             let word = out
                 .encode(&tokens)
                 .map_err(|e| format!("line {}: {e}", i + 1))?;
+            if matches!(ISA[word[0] as usize].0, Op::Jump | Op::IfTrue | Op::IfFalse) {
+                relocations.push((out.code.len(), tokens[tokens.len() - 1]));
+            }
             out.code.push(word);
             out.lines.push(i + 1);
+        }
+        for (pc, label) in relocations {
+            let line = out.lines[pc];
+            let pos = *labels
+                .get(label)
+                .ok_or_else(|| format!("line {line}: unknown label {label}"))?;
+            let address = u16::try_from(pos)
+                .map_err(|_| format!("line {line}: jump target exceeds 16 bits"))?;
+            out.code[pc][2..].copy_from_slice(&address.to_le_bytes());
         }
         Ok(out)
     }
@@ -154,6 +196,10 @@ impl Program {
                 }
                 Literal::Xyz(frame, mm)
             }
+            Op::Radius => Literal::Radius(Radius(
+                t[2].parse()
+                    .map_err(|_| "expected unsigned 32-bit radius in mm")?,
+            )),
             Op::Angle => {
                 let angle = t[2]
                     .parse::<f64>()

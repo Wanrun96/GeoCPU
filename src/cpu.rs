@@ -1,7 +1,6 @@
-use crate::alu::same;
 use crate::program::{Literal, Op, ISA};
 use crate::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Program, Res, Vector};
-use std::collections::BTreeMap;
+use crate::{GeoRam, Radius};
 
 #[derive(Default, Debug)]
 pub struct Cpu {
@@ -13,7 +12,8 @@ pub struct Cpu {
     n: [Option<Normal>; 16],
     b: [Option<Bounds>; 16],
     f: [Option<bool>; 16],
-    memory: BTreeMap<Point, Point>,
+    r: [Option<Radius>; 16],
+    memory: GeoRam,
     pc: usize,
 }
 
@@ -46,11 +46,17 @@ impl Cpu {
     pub fn flag(&self, i: usize) -> Option<bool> {
         self.f.get(i).copied().flatten()
     }
+    pub fn radius(&self, i: usize) -> Option<Radius> {
+        self.r.get(i).copied().flatten()
+    }
+    pub fn memory_mut(&mut self) -> &mut GeoRam {
+        &mut self.memory
+    }
     pub fn pc(&self) -> usize {
         self.pc
     }
     pub fn lookup(&self, address: Point) -> Option<Point> {
-        self.memory.get(&address).copied()
+        self.memory.lookup(address)
     }
 
     /// Bind an input point to an existing program without reassembling literals.
@@ -60,45 +66,49 @@ impl Cpu {
     }
 
     /// Start at instruction zero and preserve registers and memory between runs.
-    pub fn run(
+    pub fn run(&mut self, program: &Program, trace: impl FnMut(usize, [u8; 4], &str)) -> Res<()> {
+        self.run_limited(program, program.words().len().max(1_000_000), trace)
+    }
+    /// Bound the number of executed instructions, including branches.
+    pub fn run_limited(
         &mut self,
         program: &Program,
+        limit: usize,
         mut trace: impl FnMut(usize, [u8; 4], &str),
     ) -> Res<()> {
-        self.drive(program, |cpu, word| {
-            trace(cpu.pc, word, &cpu.trace_line(word))
+        self.drive(program, limit, |cpu, word, next| {
+            trace(cpu.pc, word, &cpu.trace_line(word, next))
         })
     }
 
     /// Use the same execution path without building any trace strings.
     pub fn run_quiet(&mut self, program: &Program) -> Res<()> {
-        self.drive(program, |_, _| {})
+        self.drive(program, program.words().len().max(1_000_000), |_, _, _| {})
     }
 
-    fn drive(&mut self, program: &Program, mut observe: impl FnMut(&Self, [u8; 4])) -> Res<()> {
+    fn drive(
+        &mut self,
+        program: &Program,
+        mut remaining: usize,
+        mut observe: impl FnMut(&Self, [u8; 4], usize),
+    ) -> Res<()> {
         self.pc = 0;
-        for &word in program.words() {
-            self.execute(word, program)
+        while let Some(&word) = program.words().get(self.pc) {
+            let result = if remaining == 0 {
+                Err("instruction limit exceeded".into())
+            } else {
+                self.execute(word, program)
+            };
+            let next = result
                 .map_err(|e| format!("line {}, pc {}: {e}", program.line(self.pc), self.pc))?;
-            observe(self, word);
-            self.pc += 1;
+            observe(self, word, next);
+            self.pc = next;
+            remaining -= 1;
         }
         Ok(())
     }
 
-    fn closest_address(&self, p: Point) -> Res<Point> {
-        let start = Point {
-            frame: p.frame,
-            mm: [i64::MIN; 3],
-        };
-        let end = Point {
-            frame: p.frame,
-            mm: [i64::MAX; 3],
-        };
-        GeoAlu::nearest(p, self.memory.range(start..=end).map(|(&key, _)| key))
-    }
-
-    fn execute(&mut self, word: [u8; 4], program: &Program) -> Res<()> {
+    pub(crate) fn execute(&mut self, word: [u8; 4], program: &Program) -> Res<usize> {
         let [opcode, out, x, packed] = word.map(usize::from);
         let (y, z) = (packed & 0x0f, packed >> 4);
         let p = |i| read(&self.p, i, 'P');
@@ -123,8 +133,7 @@ impl Cpu {
             Op::Dist => self.d[out] = Some(GeoAlu::distance(p(x)?, p(y)?)?),
             Op::Store => {
                 let (address, value) = (p(out)?, p(x)?);
-                same(address.frame, value.frame)?;
-                self.memory.insert(address, value);
+                self.memory.store(address, value)?;
             }
             Op::Load => self.p[out] = Some(self.lookup(p(x)?).ok_or("unmapped coordinate")?),
             Op::Angle => {
@@ -142,18 +151,34 @@ impl Cpu {
             Op::Rotate => self.v[out] = Some(GeoAlu::rotate(v(x)?, v(y)?, read(&self.a, z, 'A')?)?),
             Op::Bound => self.b[out] = Some(GeoAlu::bounds(p(x)?, p(y)?)?),
             Op::Inside => self.f[out] = Some(GeoAlu::inside(p(x)?, read(&self.b, y, 'B')?)?),
-            Op::Near => self.p[out] = Some(self.closest_address(p(x)?)?),
+            Op::Near => self.p[out] = Some(self.memory.nearest(p(x)?)?),
             Op::Inclination => self.a[out] = Some(GeoAlu::inclination(p(x)?, p(y)?)?),
             Op::Plane => self.n[out] = Some(GeoAlu::plane(p(x)?, p(y)?, p(z)?)?),
+            Op::Radius => {
+                let Literal::Radius(radius) = program.literal(word) else {
+                    unreachable!("verified literal")
+                };
+                self.r[out] = Some(radius);
+            }
+            Op::Within => self.f[out] = Some(GeoAlu::within(p(x)?, p(y)?, read(&self.r, z, 'R')?)?),
+            Op::Jump | Op::IfTrue | Op::IfFalse => {
+                if op == Op::Jump || read(&self.f, out, 'F')? == (op == Op::IfTrue) {
+                    return Ok(u16::from_le_bytes([word[2], word[3]]) as usize);
+                }
+            }
+            Op::Halt => return Ok(program.words().len()),
         }
-        Ok(())
+        Ok(self.pc + 1)
     }
 
     // Called only after a successful instruction. Keep the 0.1 trace stable.
-    fn trace_line(&self, word: [u8; 4]) -> String {
+    fn trace_line(&self, word: [u8; 4], next: usize) -> String {
         let [code, i, j, _] = word.map(usize::from);
         let (op, name, banks) = ISA[code];
         let value = match op {
+            Op::Jump | Op::IfTrue | Op::IfFalse => format!("pc = {next}"),
+            Op::Halt => "stopped".into(),
+            Op::Radius => format!("R{i} = {} mm", self.r[i].unwrap().0),
             Op::Store => format!("mem[P{i}] = P{j}"),
             Op::Delta => format!("V{i} = {:?} mm", self.v[i].unwrap().mm),
             _ => match banks.as_bytes()[0] {

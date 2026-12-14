@@ -16,11 +16,15 @@
 #![forbid(unsafe_code)]
 
 mod alu;
+mod batch;
 mod cpu;
+mod memory;
 mod program;
 
-pub use alu::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Vector};
+pub use alu::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Radius, Vector};
+pub use batch::{BatchOutput, BatchPlan, PointBlock};
 pub use cpu::Cpu;
+pub use memory::GeoRam;
 pub use program::Program;
 
 type Res<T> = Result<T, String>;
