@@ -1,69 +1,58 @@
 # GeoCPU
 
-**A coordinate-native virtual machine written in Rust** · v0.1.0 · Research prototype
+**A coordinate-native virtual machine written in Rust** · v0.2.0 · Research prototype by [@Wanrun96](https://github.com/Wanrun96)
 
-GeoCPU explores a question from the Native Spatial Computing (NSC) project. What can an instruction set guarantee when a 3D point is both a register value and a memory address?
+GeoCPU treats a 3D position as both a register value and a memory address. Its instruction set distinguishes points, displacements, distances, angles, area vectors, surface normals, boxes and flags. The project is part of Native Spatial Computing (NSC).
 
-Consider two survey points, one on the ground and one on a roof. A single instruction computes the displacement between them. Another applies that displacement at a different location. The program never has to extract X, Y, or Z.
+[Quick start](#quick-start) · [Instruction reference](docs/isa.md) · [Performance experiment](docs/benchmark.md)
+
+## A roof in six instructions
+
+Three points define a plane. In this example the roof drops 3 metres over a horizontal run of 6 metres to the east. The northern edge stays level.
 
 ```asm
-POINT P0 1 0 0 150000        # Ground, 150 m above the local origin
-POINT P1 1 0 0 162500        # Roof directly above P0
-DELTA V0 P0 P1               # Displacement from ground to roof
-POINT P2 1 10000 0 150000    # Second ground point, 10 m along X
-MOVE  P3 P2 V0               # Apply the same displacement
-DIST  D0 P1 P3               # Distance between roof points, 10 m
+POINT P0 1 0    0    20000
+POINT P1 1 6000 0    17000
+POINT P2 1 0    8000 20000
+
+GNORMAL N0 P0 P1 P2
+GSLOPE  A0 N0
+GASPECT A1 N0
 ```
 
-The assembler accepts `MOVE P3 P2 V0` because a point plus a displacement gives another point. It rejects `MOVE P3 P2 P1` because the last operand is a position. The interpreter also checks that the operands belong to the same coordinate frame.
+The three coordinates after the frame ID are east, north and up in millimetres. GeoCPU reports a slope of **26.565051°** and a downhill aspect of **90°** (east). Reversing the order of the last two points flips the normal and leaves both measurements unchanged.
+
+The [complete roof program](examples/roof.geo) also derives the same normal from a cross product, checks a midpoint against a bounding box, rotates an edge and finds the closest stored vertex.
 
 ## Quick start
 
-GeoCPU uses only the Rust standard library. The prototype was tested with Rust 1.85 and Cargo. From the directory containing [Cargo.toml](Cargo.toml), run the bundled example and the test suite.
+GeoCPU uses only the Rust standard library. The prototype was tested with Rust 1.85 and Cargo. From the directory containing [Cargo.toml](Cargo.toml), run the roof example and the test suite.
 
 ```sh
-cargo run --offline -- demo.geo
-cargo test --offline --release
+cargo run --locked --offline -- examples/roof.geo
+cargo test --locked --offline
 ```
 
-The [demo](demo.geo) uses synthetic coordinates and prints one line per instruction. Two lines in the [full trace](trace.txt) show the vertical separation and the distance between the roof points.
+Each trace line contains the program counter, four instruction bytes, the decoded operation and its result. The first three calculations in the roof example produce the following output.
 
 ```text
-0003  [04, 00, 00, 01]  DIST    D0 = 12.500000 m
-0008  [04, 01, 04, 03]  DIST    D1 = 10.000000 m
+0003  [13, 00, 00, 21]  GNORMAL N0 = F1 [0.447213595, 0.000000000, 0.894427191]
+0004  [0C, 00, 00, 00]  GSLOPE  A0 = 26.565051 deg
+0005  [0D, 01, 00, 00]  GASPECT A1 = 90.000000 deg
 ```
 
-To try the shorter program above, save it as `roof.geo` and run `cargo run --offline -- roof.geo`. With no file argument, the executable runs the demo embedded at build time.
+With no file argument, `cargo run --locked --offline` runs the original [0.1 demo](demo.geo). Its [trace](trace.txt) is covered by a compatibility test. To run your own program, replace `examples/roof.geo` with the path to a UTF-8 text file. Use uppercase mnemonics, whitespace-separated operands and `#` for comments.
 
-## Coordinate model
+## What the machine checks
 
-Each point or vector carries a caller-assigned frame ID (`u32`) and three signed integer components (`i64`) in millimetres. Each frame represents a local Cartesian space with orthogonal unit axes. Assign a distinct ID to each frame. The VM checks IDs for equality and relies on the caller to supply correctly aligned coordinates.
-
-| Registers | Value | Representation |
-| --- | --- | --- |
-| `P0`–`P15` | Position | Frame ID and XYZ in millimetres |
-| `V0`–`V15` | Displacement | Frame ID and three signed offsets in millimetres |
-| `D0`–`D15` | Distance | `f64` in metres, readable through the trace and Rust API |
-
-`DIST` computes straight-line distance in 3D. It equals the absolute height difference only when both horizontal coordinates match. Geographic coordinates in degrees require conversion to a suitable Cartesian frame before use.
-
-## Instruction set
-
-Use uppercase mnemonics, whitespace-separated operands, and one instruction per line. A `#` starts a comment.
-
-| Opcode | Example | Effect |
-| --- | --- | --- |
-| `0x00` | `POINT P0 1 0 0 0` | Set P0 to the origin of frame 1. |
-| `0x01` | `VECTOR V0 1 3000 4000 0` | Set V0 to a displacement of 3 m along X and 4 m along Y. |
-| `0x02` | `DELTA V0 P0 P1` | Compute P1 minus P0. |
-| `0x03` | `MOVE P2 P0 V0` | Translate P0 by V0 and write the result to P2. |
-| `0x04` | `DIST D0 P0 P1` | Measure the distance between P0 and P1. |
-| `0x05` | `STORE P0 P1` | Store the value of P1 at the position held in P0. |
-| `0x06` | `LOAD P2 P0` | Read the point stored at the position held in P0 into P2. |
+- **Types.** The assembler accepts `GMOVE P3 P2 V0` because translation takes a position and a displacement. It rejects `GMOVE P3 P2 P1` because the last operand is another position.
+- **Coordinate frames.** Every point and vector carries a caller-assigned frame ID. Mixing frames in a geometric calculation stops execution at the offending instruction.
+- **Geometry.** Three collinear points have no unique plane normal. A flat roof has zero slope and no downhill aspect. A request for an undefined result returns an error with the source line and program counter.
+- **Units.** A displacement has units of millimetres. The cross product of two displacements has units of square millimetres and goes into a separate register bank.
 
 ### Addressing by position
 
-Two registers holding the same position address the same entry. The following program writes through P0 and reads through P2.
+Registers containing the same position in the same frame address the same entry. This program writes through P0 and reads through P2.
 
 ```asm
 POINT P0 1 2000 3000 0
@@ -71,21 +60,25 @@ POINT P1 1 2000 3000 9000
 STORE P0 P1
 POINT P2 1 2000 3000 0
 LOAD  P3 P2
-DIST  D0 P1 P3               # 0 m, the retrieved point matches P1
+GDIST D0 P1 P3              # 0 m
 ```
 
-Memory is a Rust `BTreeMap<Point, Point>` keyed by the exact tuple `(frame, x, y, z)`. A second write to the same address replaces the previous value. Changing even one coordinate by 1 mm selects a different address. An unmapped read raises an error.
+`LOAD` requires an exact address. `GNEAR` finds the closest stored **key** in the query frame. A subsequent `LOAD` retrieves its value. Version 0.2 scans the keys in that frame. Large point clouds will require a spatial index.
 
-## Execution and encoding
+## Direct Rust and interpreted execution
 
-[Program::assemble](src/lib.rs) validates operands and emits four-byte instruction words. Byte 0 selects the operation. The remaining bytes hold register indices in assembly order, with unused bytes set to zero. For `POINT` and `VECTOR`, bytes 2 and 3 instead encode a little-endian index into a separate literal pool. The pool holds up to 65,536 entries.
+[GeoAlu](src/alu.rs) exposes the geometry functions directly in Rust. [Program](src/program.rs) assembles text into instructions and a literal pool. [Cpu](src/cpu.rs) executes those instructions with the same geometry functions. A host program can supply fresh input points with `Cpu::set_point` and reuse a compiled program with `Cpu::run_quiet`.
 
-`Cpu::run` starts at instruction zero and executes sequentially. Reusing a CPU preserves its registers and memory. Use `Cpu::default()` for a fresh machine. An uninitialized register, incompatible frame, unmapped read, or coordinate overflow stops execution at the failing instruction. Earlier writes remain visible.
+Run the [comparison](examples/compare.rs) to check agreement and measure the cost of the interpreter on 100,000 synthetic point pairs and 100,000 synthetic triangles.
 
-## Research scope
+```sh
+cargo run --release --locked --offline --example compare
+```
 
-Version 0.1 implements a software interpreter on a conventional CPU. The coordinate abstraction lives in the instruction set. The host still performs numerical arithmetic. The current version has no branches, automatic CRS transformations, nearest-neighbour queries, or hardware implementation.
+In the [first measured run](docs/benchmark.md), the two paths agreed on every input. The interpreter took 1.43× the direct execution time for distance and 1.17× for slope and aspect. These ratios describe one CPU and build.
 
-The [integration tests](tests/cpu.rs) cover instruction encoding, register types, frame checks, memory addressing, overflow, numerical precision, and the roof example. Performance relative to direct Rust code remains an open question.
+## Scope
 
-The next experiment is to run the same point-pair workload through GeoCPU and direct Rust, verify identical results, and measure assembly and execution time separately.
+GeoCPU 0.2 is a software interpreter on a conventional CPU. Programs run sequentially. There is no hardware backend or automatic CRS transformation. Supply a local Cartesian frame with consistent units and vertical reference. For geographic coordinates, convert longitude, latitude and height to suitable metric coordinates before execution.
+
+The [tests](tests) cover the original VM, the new instructions, integer limits, round-off, invalid geometry and frame checks. The two examples use synthetic data. Real-world LiDAR accuracy and throughput remain open research questions.
