@@ -145,6 +145,11 @@ impl Program {
         &self.code
     }
 
+    /// One-based assembly source line associated with a zero-based PC.
+    pub fn source_line(&self, pc: usize) -> Option<usize> {
+        self.lines.get(pc).copied()
+    }
+
     pub(crate) fn line(&self, pc: usize) -> usize {
         self.lines[pc]
     }

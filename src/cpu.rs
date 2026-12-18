@@ -76,8 +76,18 @@ impl Cpu {
         limit: usize,
         mut trace: impl FnMut(usize, [u8; 4], &str),
     ) -> Res<()> {
+        self.run_inspected(program, limit, |cpu, word, text| trace(cpu.pc, word, text))
+    }
+
+    /// Inspect registers after each successful instruction, before advancing PC.
+    pub fn run_inspected(
+        &mut self,
+        program: &Program,
+        limit: usize,
+        mut inspect: impl FnMut(&Self, [u8; 4], &str),
+    ) -> Res<()> {
         self.drive(program, limit, |cpu, word, next| {
-            trace(cpu.pc, word, &cpu.trace_line(word, next))
+            inspect(cpu, word, &cpu.trace_line(word, next))
         })
     }
 
