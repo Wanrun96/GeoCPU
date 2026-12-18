@@ -1,10 +1,10 @@
-# GeoCPU instruction set · 0.2
+# GeoCPU instruction set · 2.0
 
 [Project overview](../README.md) · [Assembler](../src/program.rs) · [Interpreter](../src/cpu.rs) · [Spatial ALU](../src/alu.rs)
 
 ## Coordinates and registers
 
-All eight register banks have 16 slots, numbered 0 through 15. Slots start uninitialized. The machine reads all source values before writing a destination, so an input and output may name the same register.
+All nine register banks have 16 slots, numbered 0 through 15. Slots start uninitialized. The machine reads all source values before writing a destination, so an input and output may name the same register.
 
 | Bank | Type | Representation | Rust reader |
 | --- | --- | --- | --- |
@@ -16,6 +16,7 @@ All eight register banks have 16 slots, numbered 0 through 15. Slots start unini
 | N | Unit normal | Frame ID and three dimensionless `f64` components | `normal` |
 | B | Closed box | Frame ID, minimum and maximum XYZ coordinates in mm | `bounds` |
 | F | Flag | Boolean | `flag` |
+| R | Radius | Unsigned 32-bit millimetres | `radius` |
 
 A frame ID is an unsigned 32-bit label supplied by the caller. In trace values such as `P0 = F1 [0, 0, 0] mm`, F1 means frame 1. In the destination of `GINSIDE F1 P0 B0`, F1 means flag register 1. The input axes form a right-handed Cartesian system. Use east, north and up for terrain calculations. Frame equality checks labels only. The caller is responsible for alignment, origin, scale, epoch and vertical reference.
 
@@ -29,10 +30,12 @@ Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the re
 | Two registers | First | Second | 0 |
 | Three registers | First | Second | Third |
 | Four registers | First | Second | Third in low nibble, fourth in high nibble |
+| Jump | Flag index for conditional jumps, otherwise 0 | Target PC low byte | Target PC high byte |
+| HALT | 0 | 0 | 0 |
 
 For example, `GNORMAL N0 P0 P1 P2` encodes as `13 00 00 21` in hexadecimal. The low nibble of the last byte selects P1 and its high nibble selects P2.
 
-The assembler retains a shared pool of up to 65,536 position, vector or angle literals and a map from instruction indices to one-based source lines. Each literal instruction adds one entry. The pool index is little-endian. `Program::words()` exposes instruction words for inspection. Replaying a program also requires its pool. The current public interface accepts assembly text.
+The assembler retains a shared pool of up to 65,536 position, vector, angle or radius literals and a map from instruction indices to one-based source lines. Each literal instruction adds one entry. The pool index is little-endian. `Program::words()` exposes instruction words for inspection. Replaying a program also requires its pool. The current public interface accepts assembly text.
 
 ## Operations
 
@@ -70,7 +73,42 @@ The trace uses MOVE and DIST for both spellings. Version 0.1 programs retain the
 | 12 | `GSLOPE A0 P0 P1` | Signed inclination along P0 → P1 in [−90°, 90°]. Positive means uphill. |
 | 13 | `GNORMAL N0 P0 P1 P2` | Unit normal to the ordered triangle, from (P1 − P0) × (P2 − P0). |
 
-The assembler distinguishes the two forms of GNORMAL and GSLOPE by operand count. The current version has 20 encoded operations and two aliases.
+The assembler distinguishes the two forms of GNORMAL and GSLOPE by operand count. Version 2.0 retains all twenty previous encodings and both aliases.
+
+### Radius queries and control flow
+
+| Hex | Assembly | Result |
+| --- | --- | --- |
+| 14 | `RADIUS R0 5000` | Load a radius of 5000 mm. Zero is valid. |
+| 15 | `GWITHIN F0 P0 P1 R0` | Set F0 if P0 lies inside or on the sphere centered on P1. |
+| 16 | `JMP exit` | Continue at the instruction addressed by exit. |
+| 17 | `JTRUE F0 step` | Branch to step if F0 is true. |
+| 18 | `JFALSE F0 exit` | Branch to exit if F0 is false. |
+| 19 | `HALT` | End this run with PC equal to the program length. |
+
+A label such as `step:` occupies a line by itself and emits no word. Labels start with an ASCII letter or underscore, followed by ASCII letters, digits or underscores. Names are case-sensitive. Duplicate names, unresolved targets and referenced indices above 65535 are assembly errors. Branches encode absolute word indices. A label immediately after the final word is a valid exit if it fits. A conditional branch reads an initialized flag. If the branch is not taken, the next PC is the current PC plus one.
+
+In [walk.geo](../examples/walk.geo), `JTRUE F0 step` at PC 6 encodes as `17 00 04 00`. It jumps to PC 4 twice, then falls through at 6 m. The whole program executes 15 instructions, including HALT.
+
+The default instruction allowance is the greater of 1,000,000 and the program length. `run_limited` and `run_inspected` accept an explicit allowance. Each executed instruction, including jumps and HALT, consumes one unit. Exhaustion stops before the next instruction. Programs that reach the end exactly on budget succeed. The trace callback receives only completed instructions. The inspection callback sees the updated register file and the PC of the completed instruction. `Program::source_line` maps this PC back to the source.
+
+### Compiling a batch
+
+A [batch plan](../src/batch.rs) reserves P0 for the input stream. It executes constant POINT, RADIUS and GBOUND setup once, then applies one final operation to every record. Destination registers must be well typed. The returned array contains the values that the final instruction would write to the destination on each invocation.
+
+| Last instruction | Constant operands | Output |
+| --- | --- | --- |
+| `GDIST D0 P0 P1` | Center P1 | 3D metres as f64 |
+| `GWITHIN F0 P0 P1 R0` | Center P1 and radius R0 | One byte per row, 0 or 1 |
+| `GINSIDE F0 P0 B0` | Box B0 | One byte per row, 0 or 1 |
+
+The registers in the constant and destination positions can vary. Any write to P0, use of P0 during setup, memory access, control flow, missing operand or extra calculation fails compilation. The original interpreter remains available for full programs.
+
+Each [PointBlock](../src/batch.rs) stores a frame, a signed 64-bit XYZ origin and three contiguous arrays of signed 32-bit offsets. All coordinates use integer millimetres. Appending a point outside the representable range leaves the block unchanged. The command-line reader starts a new block at that point. Library callers can use `clear` to rebase an empty or consumed block. The query checks frame equality and the length of any caller-supplied output buffer.
+
+For a local center, GDIST takes one square root of the sum of squares in binary64. Its last bits can differ from scalar hypot. With a distant center the plan falls back to scalar arithmetic. GINSIDE clips bounds to the representable tile domain and returns all zeroes on an empty intersection.
+
+The scalar GWITHIN comparison uses exact integer squared distances. The packed loop also gives exact decisions. For a local center and radius at most 2²⁶ mm, the threshold is at most 2⁵². All integer partial sums through that threshold plus one are exactly representable in binary64. A larger nonnegative term or sum cannot round down past that threshold. For larger radii or nonlocal centers the integer implementation handles each row. The [RTL subset](../rtl/README.md) implements both predicates using only integer logic.
 
 ## Geometry and precision
 
@@ -82,7 +120,7 @@ The assembler distinguishes the two forms of GNORMAL and GSLOPE by operand count
 
 ## Memory and faults
 
-Memory maps an exact address `(frame, x, y, z)` to one point in the same frame. STORE overwrites an existing entry. LOAD at a missing address fails. GNEAR considers keys only, including the query itself if stored. The interpreter uses a range of the ordered memory map to scan the query frame. It ranks candidates by exact squared distance, then ascending X, Y and Z. Three squared differences can need 130 bits, so the ALU compares a carry and a 128-bit low word. An empty frame raises an error.
+Memory maps an exact address `(frame, x, y, z)` to one point in the same frame. STORE overwrites an existing entry. LOAD at a missing address fails. GNEAR considers keys only, including the query itself if stored. [GeoRam](../src/memory.rs) stores a separate ordered map per frame. Queries on up to 16 addresses scan the keys. Larger frames build and cache a balanced k-d tree on the first query. A host may call `prepare` to build it earlier. Storing a new address invalidates the index for its frame. Updating an existing value preserves the index. The search ranks candidates by exact squared distance, then ascending X, Y and Z. Three squared differences can need 130 bits, so the ALU compares a carry and a 128-bit low word. An empty frame raises an error.
 
 `Cpu::run` and `Cpu::run_quiet` start at program counter zero and preserve registers and memory between calls. Quiet execution skips trace construction. The host can bind a position with `Cpu::set_point`. Use a fresh `Cpu::default()` for an independent run.
 

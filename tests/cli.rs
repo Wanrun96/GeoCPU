@@ -194,3 +194,29 @@ fn las_rejects_bad_counts_compression_sizes_scales_and_truncation() {
         assert!(!run(&d, RADIUS, &["--las-metres"]).status.success());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn closing_the_output_pipe_is_a_normal_exit() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    for args in [
+        &["examples/roof.geo"][..],
+        &["batch", "examples/radius.geo", "examples/points.csv"],
+    ] {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_geocpu"))
+            .args(args)
+            .stdout(OwnedFd::from(writer))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty());
+    }
+}

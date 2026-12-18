@@ -165,9 +165,18 @@ fn batch(source: &Path, path: &Path, flags: &[OsString]) -> Result<(), String> {
         input::las(input, class, add)
     } else {
         input::csv(input, add)
+    };
+    output_status(rows.and_then(|count| stream.finish(count)))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// A downstream reader such as head may finish before the program does.
+fn output_status(status: io::Result<()>) -> Result<(), String> {
+    match status {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
-    .map_err(|e| format!("{}: {e}", path.display()))?;
-    stream.finish(rows).map_err(|e| e.to_string())
 }
 
 fn main() -> Result<(), String> {
@@ -188,5 +197,13 @@ fn main() -> Result<(), String> {
         [path] if path != "batch" => program(path.as_ref())?,
         _ => return Err(HELP.into()),
     };
-    Cpu::default().run(&code, |pc, w, desc| println!("{pc:04}  {w:02X?}  {desc}"))
+    let mut output = io::stdout().lock();
+    let mut status = Ok(());
+    let execution = Cpu::default().run(&code, |pc, w, desc| {
+        if status.is_ok() {
+            status = writeln!(output, "{pc:04}  {w:02X?}  {desc}");
+        }
+    });
+    output_status(status)?;
+    execution
 }
