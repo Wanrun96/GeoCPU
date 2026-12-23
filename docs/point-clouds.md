@@ -50,6 +50,58 @@ With `--summary`, the CLI reports the total raw rows and the number processed af
 
 The CLI streams blocks of at most 65,536 selected points. Each block starts at its first point and can end early if any axis would overflow a signed 32-bit local offset. Coordinate storage stays bounded as the number of records grows. A malformed record can abort processing after earlier blocks have been written. Check the process exit status before using redirected output.
 
+## Find neighbours in a point cloud
+
+The first file contains the searchable addresses. The second file contains one query per row, always in integer millimetres with the same `x_mm,y_mm,z_mm` header. The last argument is a positive integer K. Both files must use the same Cartesian frame.
+
+```sh
+cargo run --release --locked --offline -- knn examples/points.csv examples/queries.csv 3
+cargo run --release --locked --offline -- knn survey.las queries.csv 8 --las-metres --class 2
+```
+
+For the first query in [queries.csv](../examples/queries.csv), the three closest keys in [points.csv](../examples/points.csv) are as follows.
+
+```csv
+query,rank,x_mm,y_mm,z_mm,distance_m
+0,1,0,0,0,0
+0,2,0,0,-2000,2
+0,3,3000,4000,0,5
+```
+
+- `query` is the zero-based query row. `rank` starts at 1 for each query. XYZ identifies the address. Distances are displayed in metres. The order uses exact integer squared distances followed by X, Y and Z, even if the printed distances round to the same value.
+- LAS filtering happens before indexing. Repeated coordinates, including duplicates after rounding to millimetres, form one address. A query equal to a stored address returns it first. To search only for other points, request one extra result and remove the exact match if present.
+- The CLI returns up to K distinct keys per query. It reports an error for an empty cloud or empty class selection. An empty query file with a valid header produces only the output header. Check the process exit code before using redirected output.
+- `knn` keeps the selected unique addresses and their index in RAM. Queries stream through that index. Memory grows with the cloud and the requested result count. The block size limit for `batch` does not apply. Both tools use the same LAS decoder. Decompress LAZ before invoking the Rust CLI.
+
+The [LiDAR check](benchmark.md#k-nearest-addresses-on-usgs-lidar) exercises the command and the separate [GKNN instruction](isa.md#k-nearest-addresses) on real returns.
+
+## Local surface analysis
+
+```sh
+cargo run --release --locked --offline -- surface examples/surface/cloud.csv examples/surface/queries.csv 6 --ground examples/surface/ground.csv
+cargo run --release --locked --offline -- surface survey.las queries.csv 16 --las-metres --ground controls.csv --rms-mm 100
+```
+
+The cloud and query files follow the [knn conventions](#find-neighbours-in-a-point-cloud). Use a local metric frame with Z up. Provide the same CSV for both inputs to analyse each row of that cloud. A LAS cloud can be filtered with `--class N`. Filtering takes place before neighbour selection. Each query requires K distinct keys, with K at least three. Insufficient points cause an error. A degenerate fit produces a row with blank measurements and the label `degenerate` so later queries can continue.
+
+The CSV columns give the zero-based query row, unit normal XYZ, perpendicular RMS in metres, slope and downhill aspect in degrees, height of the query above ground in metres and the local label. Horizontal and vertical surfaces have a blank aspect. A missing ground estimate leaves the height blank. Positive normal Z means up. See the [fit specification](isa.md#local-plane-fitting).
+
+### When a patch gets a label
+
+The optional `--ground` file contains independent ground controls in the same `x_mm,y_mm,z_mm` CSV format. [GroundModel](../src/ground.rs) searches in XY, using the last height supplied for each XY pair. An exact XY match takes priority. Otherwise it interpolates the ground using inverse squared horizontal distances to the nearest four controls within 30 m. It works with fewer controls when necessary. Without a local control the classifier makes no roof or terrain decision.
+
+For each identifiable normal the following rules apply in order. The RMS tolerance defaults to 100 mm. Adjust it with `--rms-mm N`.
+
+| Label | First applicable condition |
+| --- | --- |
+| `rough` | Neighbourhood RMS exceeds the tolerance. |
+| `unsupported` | The query lies outside the sphere centred on the fitted centroid through the farthest sample, or its plane distance exceeds twice the tolerance. |
+| `terrain_candidate` | Absolute height above ground is at most 0.30 m and slope is at most 45°. |
+| `roof_candidate` | Height above ground is at least 2 m and slope is at most 65°. |
+| `plane` | All other supported planar fits, including those without a ground reference. |
+
+The rules describe individual neighbourhoods. They do not reconstruct connected buildings or guarantee a land-cover class. Neighbourhoods spanning two roof faces can be rough. Flat vegetation or a raised platform can resemble a roof. Sparse ground controls, outliers, mixed vertical references and missing returns at tile boundaries can bias the labels. See the [labelled data experiment](benchmark.md#surface-analysis-on-illinois-lidar).
+
 ## Use a prepared block from Rust
 
 ```rust

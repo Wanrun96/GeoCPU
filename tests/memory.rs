@@ -1,4 +1,4 @@
-use geocpu::{GeoAlu, GeoRam, Point};
+use geocpu::{Cpu, GeoAlu, GeoRam, Point, Program};
 
 fn p(mm: [i64; 3]) -> Point {
     Point { frame: 7, mm }
@@ -67,4 +67,99 @@ fn distances_with_a_carry_still_search_the_other_subtree() {
         m.nearest(p([i64::MIN; 3])).unwrap(),
         p([i64::MAX - 63, i64::MAX, i64::MAX])
     );
+}
+
+#[test]
+fn ties_are_stable_across_the_buffer_separate_trees_and_consolidation() {
+    let q = p([0; 3]);
+    let left = p([-1, 0, 0]);
+    let right = p([1, 0, 0]);
+    for (old, new) in [(left, right), (right, left)] {
+        let mut ram = GeoRam::default();
+        for y in 1..=256 {
+            ram.store(p([42, y, 0]), q).unwrap();
+        }
+        ram.store(old, q).unwrap();
+        ram.prepare(7).unwrap();
+        ram.store(new, old).unwrap();
+        assert_eq!(ram.nearest(q).unwrap(), left);
+        assert_eq!(ram.nearest(new).unwrap(), new);
+        ram.store(new, q).unwrap();
+        assert_eq!(ram.lookup(new), Some(q));
+        // Fill the buffer so the two tied keys sit in different trees.
+        for y in 1..64 {
+            ram.store(p([-42, y, 0]), q).unwrap();
+        }
+        assert_eq!(ram.nearest(q).unwrap(), left);
+        ram.prepare(7).unwrap();
+        assert_eq!(ram.nearest(q).unwrap(), left);
+    }
+}
+
+#[test]
+fn pending_key_wins_by_one_beyond_u128() {
+    // Both squared distances exceed u128 and differ by just one.
+    let q = p([0; 3]);
+    let (lo, hi) = (i64::MIN, i64::MAX);
+    let query = p([hi, hi, 0]);
+    let mut ram = GeoRam::default();
+    for z in -64..0 {
+        ram.store(p([lo, lo, z]), q).unwrap();
+    }
+    let closer = p([lo, lo, 0]);
+    assert_eq!(ram.nearest(query).unwrap(), p([lo, lo, -1]));
+    ram.store(closer, q).unwrap();
+    assert_eq!(ram.nearest(query).unwrap(), closer);
+}
+
+#[test]
+fn mixed_updates_match_a_scan_before_and_after_consolidation() {
+    let mut ram = GeoRam::default();
+    let mut keys = Vec::new();
+    let mut s = 97u64;
+    let mut next = || {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+        s as i64
+    };
+    for n in [16, 1, 257, 3, 64, 137, 1, 409, 73, 512, 61] {
+        for _ in 0..n {
+            let key = p([next(), next(), next()]);
+            ram.store(key, key).unwrap();
+            keys.push(key);
+        }
+        for _ in 0..30 {
+            let query = p([next(), next(), next()]);
+            let expected = GeoAlu::nearest(query, keys.iter().copied()).unwrap();
+            assert_eq!(ram.nearest(query).unwrap(), expected);
+        }
+        let last = *keys.last().unwrap();
+        let other = Point { frame: 8, ..last };
+        ram.store(other, other).unwrap();
+        assert!(ram.store(last, other).is_err());
+        assert_eq!(ram.lookup(last), Some(last));
+        assert_eq!(ram.nearest(other).unwrap(), other);
+    }
+    ram.prepare(7).unwrap();
+    for key in keys {
+        assert_eq!(ram.nearest(key).unwrap(), key);
+    }
+}
+
+#[test]
+fn station_program_sees_each_write_and_loads_the_predecessor() {
+    let program = Program::assemble(include_str!("../examples/stations.geo")).unwrap();
+    let mut cpu = Cpu::default();
+    let mut count = 0;
+    cpu.run_inspected(&program, 3000, |cpu, word, _| {
+        if word[0] == 0x06 {
+            // LOAD
+            count += 1;
+            let x = count.min(240) * 1000;
+            assert_eq!(cpu.point(4).unwrap().mm, [x, 0, 0]);
+            assert_eq!(cpu.point(5).unwrap().mm, [x - 1000, 0, 0]);
+        }
+    })
+    .unwrap();
+    assert_eq!(count, 320);
+    assert_eq!(cpu.distance(0).unwrap().0, 0.5);
 }

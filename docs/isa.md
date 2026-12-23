@@ -1,6 +1,8 @@
-# GeoCPU instruction set · 2.0
+# GeoCPU instruction set · 2.3
 
 [Project overview](../README.md) · [Assembler](../src/program.rs) · [Interpreter](../src/cpu.rs) · [Spatial ALU](../src/alu.rs)
+
+GeoCPU 2.3 adds [GFIT and GPLANAR](#local-plane-fitting) at opcodes `1B` and `1C`. All 27 earlier encodings, including [GKNN](#k-nearest-addresses), retain their meanings. The [dynamic GeoRAM index](#memory-and-faults) was introduced in 2.1.
 
 ## Coordinates and registers
 
@@ -22,12 +24,14 @@ A frame ID is an unsigned 32-bit label supplied by the caller. In trace values s
 
 ## Encoding
 
-Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the result register, or the address register for STORE. Register indices are zero-based. Unused bytes and unused high bits are zero.
+Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the result register, the address register for STORE or both result registers for GFIT. Register indices are zero-based. Unused bytes and unused high bits are zero.
 
 | Form | Byte 1 | Byte 2 | Byte 3 |
 | --- | --- | --- | --- |
 | Literal | Destination | Pool index low byte | Pool index high byte |
 | Two registers | First | Second | 0 |
+| GKNN | First destination P | Query P | Unsigned count 1–16 |
+| GFIT | N in low nibble, D in high nibble | Query P | Unsigned count 3–255 |
 | Three registers | First | Second | Third |
 | Four registers | First | Second | Third in low nibble, fourth in high nibble |
 | Jump | Flag index for conditional jumps, otherwise 0 | Target PC low byte | Target PC high byte |
@@ -92,6 +96,35 @@ In [walk.geo](../examples/walk.geo), `JTRUE F0 step` at PC 6 encodes as `17 00 0
 
 The default instruction allowance is the greater of 1,000,000 and the program length. `run_limited` and `run_inspected` accept an explicit allowance. Each executed instruction, including jumps and HALT, consumes one unit. Exhaustion stops before the next instruction. Programs that reach the end exactly on budget succeed. The trace callback receives only completed instructions. The inspection callback sees the updated register file and the PC of the completed instruction. `Program::source_line` maps this PC back to the source.
 
+### K nearest addresses
+
+| Hex | Assembly | Result |
+| --- | --- | --- |
+| 1A | `GKNN P5 P0 3` | Read P0 and write the three nearest distinct addresses to P5, P6 and P7 in ascending rank. |
+
+The example encodes as `1A 05 00 03`. The last byte is an immediate count. The assembler accepts 1 through 16 and checks that the register range ends at or before P15. For example, `GKNN P0 P0 16` uses byte `10` in hexadecimal and reads the old P0 before writing any register. One search consumes one instruction, including when it writes the entire bank.
+
+Ranking uses the same exact squared distances and X, Y, Z tiebreaker as GNEAR. An exact match is included. Two STOREs at the same address count once. Use LOAD on each returned address to fetch its current value. Only keys in the query frame participate.
+
+If the query is uninitialized or the frame holds fewer than K keys, execution stops at GKNN with every destination unchanged. On success the trace lists all assignments on one line separated by ` | `. The [example](../examples/knn.geo) shows two equal distances. The [tests](../tests/knn.rs) cover source overlap, exact order, atomic failure and validation of the destination range.
+
+The variable-length Rust API `GeoRam::nearest_k(query, k)` returns a vector of up to K keys. Zero K and an empty frame are errors. K = 1 uses the existing nearest search. For larger K, one max-heap holds at most `min(k, distinct keys)` candidates across the pending buffer and every tree. Until the heap fills, both sides of each split must be searched. Afterwards the far side is skipped only when the squared distance to the splitting plane is strictly greater than the worst retained squared distance. Equal distances can still change the order. The heap is sorted before returning the keys.
+
+### Local plane fitting
+
+| Hex | Assembly | Result |
+| --- | --- | --- |
+| 1B | `GFIT N1 D2 P3 16` | Fit a plane to the 16 nearest distinct addresses of P3. Store the unit normal in N1 and RMS perpendicular residual in D2, in metres. |
+| 1C | `GPLANAR F4 D2 R0` | Set F4 when D2 is at most the tolerance in R0 converted to metres. |
+
+These examples encode as `1B 21 03 10` and `1C 04 02 00`. GFIT reads the same ranked keys as GKNN, including an exact match when present. Its full count byte can request more points than the P bank can store. Each instruction consumes one step. GFIT faults before writing either destination when the query is uninitialized, the frame has fewer than K keys or the fit has no unique normal. A successful trace contains both assignments. GPLANAR compares an existing distance register with a radius. It uses no implicit fit state.
+
+[GeoAlu::fit_plane](../src/surface.rs) accepts a same-frame slice, weighting each observation equally. `GeoRam::fit_plane(query, k)` obtains K unique keys first. The Rust APIs accept at least three observations, return an error for invalid inputs and return `Ok(None)` for ambiguous fits. Only the instruction limits K to 255.
+
+The implementation subtracts an integer origin before converting to binary64. A symmetric 3 × 3 scatter matrix represents the centred offsets. Jacobi rotations give the unit eigenvector with the smallest eigenvalue. If the two lowest eigenvalues differ by at most 10⁻¹² times the trace, the normal is ambiguous. This rules out coincident points, lines and isotropic samples. The sign is chosen towards positive Z, then positive X and Y for vertical planes. Ordered triangle GNORMAL keeps its original orientation convention.
+
+RMS is the square root of the mean of the K squared perpendicular distances to the centroid plane. The fit recomputes these distances directly. To suppress roundoff on exact planes, projections within 32 binary64 epsilons of the local coordinate scale are set to zero, capped at 10⁻⁹ mm. Neighbour ranking remains exact. Plane fitting is floating-point and sensitive to outliers. Three noncollinear observations always define a plane, so use larger K to evaluate roughness. The [example](../examples/fit.geo) uses six points.
+
 ### Compiling a batch
 
 A [batch plan](../src/batch.rs) reserves P0 for the input stream. It executes constant POINT, RADIUS and GBOUND setup once, then applies one final operation to every record. Destination registers must be well typed. The returned array contains the values that the final instruction would write to the destination on each invocation.
@@ -120,7 +153,16 @@ The scalar GWITHIN comparison uses exact integer squared distances. The packed l
 
 ## Memory and faults
 
-Memory maps an exact address `(frame, x, y, z)` to one point in the same frame. STORE overwrites an existing entry. LOAD at a missing address fails. GNEAR considers keys only, including the query itself if stored. [GeoRam](../src/memory.rs) stores a separate ordered map per frame. Queries on up to 16 addresses scan the keys. Larger frames build and cache a balanced k-d tree on the first query. A host may call `prepare` to build it earlier. Storing a new address invalidates the index for its frame. Updating an existing value preserves the index. The search ranks candidates by exact squared distance, then ascending X, Y and Z. Three squared differences can need 130 bits, so the ALU compares a carry and a 128-bit low word. An empty frame raises an error.
+Memory maps an exact address `(frame, x, y, z)` to one point in the same frame. STORE overwrites an existing entry. LOAD at a missing address fails. GNEAR considers all keys stored so far in the query frame, including the query itself if stored. An empty frame raises an error. The search ranks candidates by exact squared distance, then ascending X, Y and Z. Three squared differences can need 130 bits, so the ALU compares a carry and a 128-bit low word.
+
+[GeoRAM 2.1](../src/memory.rs) keeps the values in one ordered map per frame. Its index contains addresses only. GNEAR, GKNN and GFIT use the same search and update thresholds.
+
+- Up to 16 keys, GNEAR scans the map. A larger frame builds its first balanced k-d tree on demand. Bulk loading before the first search populates only the map.
+- After indexing, a new key goes into that frame's buffer. Replacing a value leaves the buffer and trees unchanged. With fewer than 64 pending keys, GNEAR scans the buffer and searches the trees with one shared best candidate. It visits branches that can tie the best distance.
+- With at least 64 pending keys, the next search indexes them. Starting with the smallest tree, it merges any tree smaller than twice the incoming group, growing the group after each merge. The remaining trees stay in place. Adjacent tree sizes differ by at least a factor of two.
+- If an uninterrupted burst reaches 64 keys and exceeds half the largest tree, every tree would merge. GeoRAM releases that index and resumes bulk loading. The next GNEAR rebuilds from the map.
+
+`GeoRam::prepare(frame)` explicitly combines the frame's keys into one tree for repeated searches. It skips work for small frames and for a current single tree. Preparation is optional. LOAD, GNEAR, GKNN and GFIT see each successful STORE immediately. See the [station program](../examples/stations.geo) and [update measurements](benchmark.md#nearest-address-queries-after-writes).
 
 `Cpu::run` and `Cpu::run_quiet` start at program counter zero and preserve registers and memory between calls. Quiet execution skips trace construction. The host can bind a position with `Cpu::set_point`. Use a fresh `Cpu::default()` for an independent run.
 

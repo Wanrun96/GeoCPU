@@ -39,6 +39,10 @@ pub struct Normal {
 }
 
 impl Normal {
+    pub(crate) fn from_unit(frame: u32, xyz: [f64; 3]) -> Self {
+        Self { frame, xyz }
+    }
+
     pub fn frame(self) -> u32 {
         self.frame
     }

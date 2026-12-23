@@ -44,7 +44,7 @@ select{padding:5px 6px;font:12px var(--mono);max-width:135px}
 #plot{width:100%;height:100%;position:absolute;inset:0}
 #plot text{font:12px var(--mono);fill:var(--ink)}
 #plot .tag{font-weight:bold;paint-order:stroke;stroke:#f4f8f4;stroke-width:5px}
-#result{min-height:96px;padding:14px 17px;border-top:1px solid var(--line);background:white;overflow-wrap:anywhere}
+#result{min-height:96px;max-height:130px;overflow:auto;padding:14px 17px;border-top:1px solid var(--line);background:white;overflow-wrap:anywhere}
 #result .meta{display:flex;justify-content:space-between;color:var(--muted);gap:10px}
 #value{font:600 14px/1.5 var(--mono);margin-top:8px}
 footer{padding:16px 18px;margin-top:14px;gap:20px}
@@ -67,7 +67,7 @@ header{gap:8px;height:60px}header small{display:none}header strong{font-size:20p
 <body>
 <header>
 <svg width="35" height="38" viewBox="0 0 36 38" fill="none" stroke="#90d5bb" stroke-width="1.7" aria-hidden="true"><path d="M18 2 33 11V28L18 36 3 28V11Z M3 11 18 20 33 11M18 20V36M18 2V11L26 15.5"/><circle cx="18" cy="20" r="3.7" fill="#ffac70" stroke="none"/></svg>
-<strong>GeoCPU</strong><span>Trace inspector</span><small>Virtual ISA · 2.0</small>
+<strong>GeoCPU</strong><span>Trace inspector</span><small>Virtual ISA · 2.3</small>
 </header>
 <main>
 <div class="row"><h1>Program replay</h1><small id="stats"></small></div>
@@ -130,6 +130,11 @@ const events=[/*EVENTS*/[0,2,"00 00 00 00","POINT   P0 = F1 [0, 0, 0] mm",[[0,1,
 [7,10,"04 00 00 01","DIST    D0 = 6.000000 m",[]],
 [8,11,"19 00 00 00","HALT    stopped",[]],
 /*END EVENTS*/];
+// GKNN and GFIT can each assign several registers.
+const writes=events.map(([, , ,text])=>text.replace(/^\S+\s+/,"").split(" | ").flatMap(part=>{
+    const match=part.match(/^([A-Z]\d+) = (.*)$/);
+    return match?[[match[1],match[2]]]:[];
+}));
 const $=id=>document.getElementById(id);
 const lines=$("source").textContent.replace(/\n$/,"").split("\n");
 const visits=new Map(),frames=new Map();
@@ -199,9 +204,9 @@ function plot(){
         if(!group.has(key)) group.set(key,{pos,ids:[]});
         group.get(key).ids.push("P"+id);
     }
-    const changed=events[at][3].match(/^\S+\s+(P\d+) =/);
+    const changed=new Set(writes[at].map(([key])=>key));
     for(const {pos:[cx,cy],ids} of group.values()){
-        const isCurrent=changed&&ids.includes(changed[1]);
+        const isCurrent=ids.some(id=>changed.has(id));
         draw("circle",{cx,cy,r:11,fill:isCurrent?"#ff8b432e":"#006b6221"});
         draw("circle",{cx,cy,r:5,stroke:"white","stroke-width":1.5,fill:isCurrent?"#d45810":"#006b62"});
         const label=ids.length>3?ids[0]+" +"+(ids.length-1):ids.join(" · ");
@@ -224,14 +229,14 @@ function render(){
     $("line").textContent="Line "+line;
     $("bytes").textContent=bytes;
     $("value").textContent=text;
+    $("result").scrollTop=0;
     $("step").value=at;
     $("counter").textContent=(at+1)+" / "+events.length;
     $("prev").disabled=$("first").disabled=at===0;
     $("next").disabled=$("last").disabled=at===events.length-1;
     const registers=new Map();
     for(let i=0;i<=at;i++){
-        const match=events[i][3].match(/^\S+\s+([A-Z]\d+) = (.*)$/);
-        if(match)registers.set(match[1],[match[2],i]);
+        for(const [key,val] of writes[i])registers.set(key,[val,i]);
     }
     $("registers").replaceChildren();
     $("count").textContent=registers.size+" set";

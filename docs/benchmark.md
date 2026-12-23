@@ -1,10 +1,10 @@
 # GeoCPU performance experiments
 
-[Overview](../README.md) · [Distance baseline](../examples/baseline.rs) · [Packed columns](../examples/throughput.rs) · [Nearest address](../examples/neighbors.rs) · [LAS generator](../examples/las_grid.py)
+[Overview](../README.md) · [Distance baseline](../examples/baseline.rs) · [Packed columns](../examples/throughput.rs) · [Nearest address](../examples/neighbors.rs) · [Queries after writes](#nearest-address-queries-after-writes) · [K nearest addresses](#k-nearest-addresses-on-usgs-lidar) · [Surface analysis](#surface-analysis-on-illinois-lidar) · [LAS generator](../examples/las_grid.py)
 
 The main question is how much a coordinate instruction costs once its operands are ready. The second question is when preparing those operands pays for itself.
 
-Both sessions used Linux x86-64 on a host reporting Intel Xeon Platinum 8573C, Rust 1.85.0, LLVM 19.1.7 and the Cargo release profile with `-C target-cpu=native`. Each executable ran on one logical CPU (Linux `taskset -c 2`). Each figure is the median of seven measured passes after one warm-up. CPU frequency, cache state and other workloads were uncontrolled. The two sessions used the same deterministic workloads. Timing intervals below are observed minima and maxima.
+The original distance, static nearest-address and LAS experiments used Linux x86-64 on a host reporting Intel Xeon Platinum 8573C, Rust 1.85.0, LLVM 19.1.7 and the Cargo release profile with `-C target-cpu=native`. Each executable ran on one logical CPU (Linux `taskset -c 2`). Each figure is the median of seven measured passes after one warm-up. CPU frequency, cache state and other workloads were uncontrolled. The two sessions used the same deterministic workloads. Timing intervals below are observed minima and maxima.
 
 ## Ten million distances to a fixed point
 
@@ -42,7 +42,7 @@ A synthetic cloud contains 65,536 distinct keys, with 256 queries in the same fr
 | Scan with local i64 squared distances | 79.999 | 82.027 | 77.601–94.997 |
 | Scan with full-range GeoAlu distances | 296.952 | 328.979 | 299.166–379.588 |
 
-The sum of the repeat medians including map construction, indexing and lookups is 18.392 ms. A one-off query can be cheaper as a scan. The index is most useful when many queries share a stable set of keys. New keys invalidate that frame's index. Point distribution, ties and the frequency of writes can change the outcome. This compares a k-d tree with exhaustive scans. It does not compare competing spatial index libraries.
+The sum of the repeat medians including map construction, indexing and lookups is 18.392 ms. A one-off query can be cheaper as a scan. The index is most useful when many queries share a stable set of keys. In 2.0, each new key invalidated the index for its frame. See [the update experiment](#nearest-address-queries-after-writes) for 2.1. Point distribution, ties and the frequency of writes can change the outcome. This compares a k-d tree with exhaustive scans. It does not compare competing spatial index libraries.
 
 ## End-to-end LAS filter
 
@@ -80,6 +80,151 @@ taskset -c 2 ../geocpu-02/target/release/examples/baseline
 ```
 
 ---
+
+## Nearest-address queries after writes
+
+The [updates example](../examples/updates.rs) compares GeoCPU 2.0 (`77f0db4`) and 2.1 on identical operations. Each case starts with 65,536 distinct [synthetic addresses](../examples/bench/mod.rs) in one prepared frame. A group of N writes is followed by N nearest-address queries. Half the queries probe 1 mm from the corresponding insertion. The rest are independently generated. Replacing a value keeps the key set fixed.
+
+The short run has 64 writes and 64 queries. The long run has 1,024 of each. **Mixed** times the operations through the last query. **Total** also includes a final `GeoRam::prepare` so both versions finish with one complete tree. The 2.0 tree is already up to date at that point. Generating data, loading the initial frame, preparing it and checking results are outside both timers. Timing each individual query is included in both.
+
+### Results on one Windows machine
+
+Windows x86-64, Intel Core i5-8500, Rust 1.100.0 (GNU target), default Cargo release flags, one thread, no CPU pinning. Every cell is a median in milliseconds over seven measured passes after one warm-up. Case order rotates between passes. The two long runs reversed the order of the version tests. Host load and clock frequency were uncontrolled.
+
+| Writes | Repeating group | 2.0 total | 2.1 mixed | 2.1 total | Repeat 2.0 total | Repeat 2.1 total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 | Replace 1, query 1 | 0.094 | 0.091 | 0.091 | 0.092 | 0.092 |
+| 64 | Insert 1, query 1 | 365.000 | 0.118 | 5.863 | 428.627 | 6.250 |
+| 64 | Insert 8, query 8 | 45.345 | 0.106 | 5.706 | 51.778 | 6.441 |
+| 64 | Insert 64, query 64 | 5.641 | 0.100 | 5.726 | 6.013 | 5.810 |
+| 1,024 | Replace 1, query 1 | 1.137 | 1.116 | 1.116 | 1.150 | 1.144 |
+| 1,024 | Insert 1, query 1 | 6,297.892 | 1.998 | 7.739 | 6,088.434 | 7.839 |
+| 1,024 | Insert 8, query 8 | 793.954 | 1.915 | 7.674 | 752.399 | 7.877 |
+| 1,024 | Insert 64, query 64 | 97.857 | 1.728 | 7.391 | 100.206 | 7.566 |
+
+For 1,024 alternating insertions and queries, the first run's total times ranged from 6,048 to 6,558 ms in 2.0 and 7.46 to 8.25 ms in 2.1. In 2.0 the first search after each new key rebuilt the whole tree. In 2.1 [GeoRAM](../src/memory.rs) built 16 smaller trees, including merges, and left the original tree untouched until the final preparation. The counts follow from the schedule and thresholds. That final consolidation accounts for most of the 2.1 total. Calling `prepare` after every insertion would lose this benefit.
+
+With all 64 writes before the first query, each version pays for one full build and both totals are close. Reordering writes can change answers, so comparisons should stay within a row. Replacements also show little difference. As a read-only control, [neighbors](../examples/neighbors.rs) took 0.245 ms in 2.0 and 0.216 ms in 2.1 for 256 prepared queries on this machine. Their observed ranges overlapped.
+
+### Query latency and buffer size
+
+This table uses the first long run with individual insertions and queries. The latency columns pool all 7,168 measured searches, including any merges they trigger. They exclude writes and the final explicit preparation. Times are in microseconds. The last column covers the whole sequence including preparation, in milliseconds.
+
+| Index | Builds during queries | p95, µs | p99, µs | Max, µs | Total, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2.0 | 1,024 full | 6,995.8 | 10,496.5 | 36,333.6 | 6,297.892 |
+| 2.1, buffer 16 | 64 partial | 2.3 | 3.7 | 60.7 | 7.247 |
+| 2.1, buffer 64 | 16 partial | 2.5 | 3.9 | 63.3 | 7.739 |
+| 2.1, buffer 256 | 4 partial | 3.0 | 3.8 | 61.4 | 7.871 |
+
+The threshold of 16 gave the lowest median total in both long runs. In the repeat, the totals were 7.414, 7.839 and 8.517 ms for thresholds of 16, 64 and 256 respectively. The default of 64 builds a quarter as many trees and limits the direct scan to 63 keys. A threshold of 256 can leave 255 keys to scan. These are engineering choices for this prototype. The largest tree can still merge during a longer stream. This test grows the address set by only 1.56%, so the measured maximum is no bound on future query latency.
+
+Windows peak working set sampled every 40 ms was approximately 13.9 MiB for 2.0 and 14.2 MiB for 2.1 in the first long run. This process-wide measure includes the generator and reference checks and does not isolate index allocations.
+
+### What happens when the frame doubles?
+
+The `--grow` run starts with 1,024 keys and adds another 1,024. In the alternating case, the last query in 2.1 combines the initial tree with all new keys. The final explicit preparation then has no work left. The benchmark reports the median latency of that specific query across seven passes.
+
+| Version | Total, ms | Repeat total, ms | Query p99, µs | Query after final insertion, µs | Repeat final query, µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2.0 | 77.747 | 77.437 | 108.3 | 94.5 | 94.6 |
+| 2.1 | 1.402 | 1.401 | 2.5 | 110.3 | 119.4 |
+
+One full merge per 1,024 queries can fall outside the 99th percentile. In these runs that query took longer in 2.1 than in 2.0, even though the entire sequence was much faster. Applications with a per-query deadline should measure merges at their expected frame size.
+
+### Reproduce and verify
+
+Use a fresh shell with default Rust flags. The same [benchmark source](../examples/updates.rs) runs on both versions. For the threshold comparison, change only `BUFFER_LIMIT` in a separate copy of [memory.rs](../src/memory.rs). On Windows pass `target/release/geocpu.exe` to Python.
+
+```sh
+cargo run --release --locked --offline --example updates
+cargo run --release --locked --offline --example updates -- --long
+cargo run --release --locked --offline --example updates -- --grow
+cargo run --release --locked --offline --example neighbors
+cargo build --release --locked --offline --bin geocpu
+python3 examples/verify_georam.py target/release/geocpu
+
+git worktree add --detach ../geocpu-20 77f0db4
+cp examples/updates.rs ../geocpu-20/examples/
+(cd ../geocpu-20 && cargo run --release --locked --offline --example updates)
+(cd ../geocpu-20 && cargo run --release --locked --offline --example updates -- --long)
+(cd ../geocpu-20 && cargo run --release --locked --offline --example updates -- --grow)
+```
+
+Every timed address matched an exhaustive `GeoAlu::nearest` scan over the keys visible at that step. The example checks the stored values and repeats the last search after consolidation. Both Rust search paths use the same distance arithmetic. The [independent Python check](../examples/verify_georam.py) uses unbounded integers and compares 2,051 pairs of GNEAR and LOAD results in two frames, including a tie beyond 128 bits. The [research guide](literature/README.md) connects the design to prior work.
+
+## K nearest addresses on USGS LiDAR
+
+We used two public EPT nodes from the [2021 California survey](https://www.fisheries.noaa.gov/inport/item/73205). [USGS 3DEP LiDAR Point Clouds](https://registry.opendata.aws/usgs-lidar/) was accessed on 2026-12-23. The [project metadata](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/CA_SanBern_EMRI_1_2021/ept.json) specifies EPSG:3857 for horizontal coordinates. These checks measure Euclidean distance in the supplied XYZ coordinate grid. Web Mercator distorts horizontal distances. A search in one node covers that sample only, without the other EPT levels or adjacent nodes.
+
+| EPT node | Input rows | Unique XYZ | Class 2 rows | Unique class 2 XYZ |
+| --- | ---: | ---: | ---: | ---: |
+| [4-11-1-7](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/CA_SanBern_EMRI_1_2021/ept-data/4-11-1-7.laz) | 59,921 | 59,917 | 40,609 | 40,608 |
+| [4-13-11-7](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/CA_SanBern_EMRI_1_2021/ept-data/4-13-11-7.laz) | 58,240 | 58,238 | 52,145 | 52,144 |
+
+The [verification script](../examples/verify_knn.py) pins both LAZ files by SHA-256. It decompresses them to temporary LAS files with laspy and lazrs. The reference converts the raw centimetre steps and whole-metre offsets directly to integer millimetres. GeoCPU's LAS reader separately applies scale, offset and rounding. Each sample is tested both with all returns and with class 2 only.
+
+For each of those four selections the script generates 64 probes, including exact keys, offset positions and a midpoint tied for first place. It exhaustively computes squared integer distances after checking that the coordinate differences fit the local bound. A stable sort by distance over unique XYZ-sorted keys resolves ties. Reference generation runs outside all timers.
+
+- The [CLI](point-clouds.md#find-neighbours-in-a-point-cloud) matched all **15,360** ranks for K = 1, 3, 8, 16 and 32. Coordinates and ranks were exact. Distances in metres agreed to a relative tolerance of 10⁻¹⁴.
+- A separate program for each selection replayed the original writes through STORE. Two GNEAR calls caused indexing before the last writes. Each `GKNN P0 P0 16` read the old P0 and filled the entire point bank. All **4,096** register values matched the reference.
+- An [independent full-range check](../examples/verify_georam.py) exercises interleaved writes and queries with unbounded Python integers. All 17,374 GKNN ranks and 2,051 GNEAR/LOAD pairs matched, including a tie whose squared distance needs 130 bits.
+
+For a concrete tie in the first node, the probe at `(-12754708290, 3997496855, 508465)` mm has neighbours at offsets `(0, -55, -15)` and `(0, 55, 15)` mm. Both have squared distance 3,250 mm². The key with the smaller Y wins for K = 1.
+
+### Reproduce the LiDAR check
+
+Use Python with NumPy, laspy and lazrs for the external check. GeoCPU itself uses only the Rust standard library. Run these commands from the repository root. On Windows the binary path ends in `.exe`.
+
+```sh
+cargo build --release --locked --offline --bin geocpu
+python -m pip install numpy laspy lazrs
+python examples/verify_knn.py target/release/geocpu --download --time
+python examples/verify_georam.py target/release/geocpu --knn
+```
+
+Omit `--download` for subsequent offline runs with the two files cached under `target/knn`. The optional `--time` runs each K = 8 command seven more times after verification and checks byte-for-byte repeatability. Timings include process startup, reading the decompressed LAS, building the map and index, 64 queries, and collecting 512 CSV records. They exclude LAZ decompression and reference calculation.
+
+On the same Windows i5-8500 release setup as the update test, median wall time for the unfiltered first node was 151.95 ms and 172.22 ms in two runs. For the second node it was 212.52 ms and 571.33 ms. The host was under varying load. The spread makes these runs useful as correctness checks but unsuitable for estimating isolated search latency.
+
+## Surface analysis on Illinois LiDAR
+
+The [surface workflow](point-clouds.md#local-surface-analysis) uses local geometry and a separate set of ground controls. The goal was to check the normal calculation and measure how well a simple rule identifies elevated planar patches. All counts below refer to individual addresses. Several such addresses can belong to one building.
+
+### Samples and controls
+
+We accessed the [USGS 3DEP LiDAR Point Clouds](https://registry.opendata.aws/usgs-lidar/) on 2026-12-23. Three EPT nodes from [West Central Illinois, 2017](https://www.fisheries.noaa.gov/inport/item/72412) contain both class 2 (ground) and class 6 (buildings) in the Springfield area. The survey describes manual review of ground and building roof tops. Class 6 is used as a proxy for a roof return. A node is a subset of the available returns, with no neighbouring tiles or other hierarchy levels loaded.
+
+The [script](../examples/verify_surfaces.py) checks LAZ hashes, transforms the [EPT](https://s3-us-west-2.amazonaws.com/usgs-lidar-public/USGS_LPC_IL_WestCentral_2017_LAS_2019/ept.json) horizontal coordinates from EPSG:3857 to WGS 84 / UTM zone 16N (EPSG:32616) and retains the supplied NAVD88 elevations. It rounds to integer millimetres, sorts XYZ and collapses duplicates. Conflicting labels at the same XYZ are marked 0. Of 134,163 input rows, 134,114 distinct addresses remained.
+
+Every 32nd class 2 key in XYZ order, beginning with the first in each node, supplied a ground control. These 1,330 controls were removed from the searchable cloud and query rows. The remaining 132,784 positions went into an XYZ-only LAS and a matching CSV of queries. The command received the controls and no evaluation labels. The experiment is conditional on a ground reference from the same survey. It does not evaluate extraction of the ground model itself.
+
+### Results with K = 16 and 100 mm RMS tolerance
+
+| EPT node | Queries | Ground controls | Reference class 6 | Roof candidates | Candidates in class 6 | Class 6 recovered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10-764-371-511 | 43,896 | 282 | 24,779 | 16,512 | 16,502 | 66.6% |
+| 11-1511-747-1023 | 61,302 | 768 | 2,037 | 2,619 | 2,003 | 98.3% |
+| 11-1524-707-1023 | 27,586 | 280 | 5,046 | 4,437 | 4,405 | 87.3% |
+| Total | 132,784 | 1,330 | 31,862 | 23,568 | 22,910 | 71.9% |
+
+Of the roof candidates, **97.2%** had class 6. The rule recovered **71.9%** of class 6 addresses. Of 8,952 missed class 6 points, 8,787 exceeded the RMS tolerance, 124 were labelled as planes and 41 lacked geometric support. Of 658 roof candidates outside class 6, 571 were marked as high vegetation. The two percentages have different denominators. Neither measures the fraction of complete roofs detected.
+
+The terrain rule recovered 38,794 of 41,169 remaining class 2 points (94.2%). Of 78,429 terrain candidates, 38,794 had class 2 (49.5%) and 39,249 had class 1 (unclassified). Treat class 1 as unresolved when interpreting the ground results. The three selected nodes, one survey and one set of thresholds limit generalization.
+
+### Independent checks and replay
+
+For 32 evenly spaced query rows per node, NumPy performed an exhaustive neighbour sort, singular value decomposition of the centered XYZ offsets and a separate horizontal ground search. All 96 samples passed. The largest unit-normal difference allowing for sign was below 1.1 × 10⁻¹⁴. RMS differed by less than 3 × 10⁻¹⁶ m and ground heights agreed to 10⁻¹⁰ m. These are checks of numerical agreement. The [synthetic example](../examples/surface/cloud.csv) separately checks opposite roof slopes, a ridge and level ground.
+
+```sh
+cargo build --release --locked --offline --bin geocpu
+python -m pip install numpy laspy lazrs pyproj
+python examples/verify_surfaces.py target/release/geocpu --download --output target/surfaces/report
+```
+
+On Windows use `target/release/geocpu.exe`. The optional download caches the three LAZ nodes in `target/surfaces`. Omit `--download` once they are cached. Choose a new output directory for each saved run, or omit `--output` to use temporary files.
+
+Open the generated `index.html` for an offline comparison of the predictions, source labels and class 6 disagreements. Select a point to inspect its normal, slope, residual and height. The three subdirectories contain the inputs, controls, predictions and reference labels in matching query order. The [viewer template](../examples/surface/view.html) receives data only during report generation.
 
 ## Historical 0.2 experiment on short programs
 

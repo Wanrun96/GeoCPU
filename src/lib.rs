@@ -18,13 +18,17 @@
 mod alu;
 mod batch;
 mod cpu;
+mod ground;
 mod memory;
 mod program;
+mod surface;
 
 pub use alu::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Radius, Vector};
 pub use batch::{BatchOutput, BatchPlan, PointBlock};
 pub use cpu::Cpu;
+pub use ground::{GroundModel, SurfaceClass};
 pub use memory::GeoRam;
 pub use program::Program;
+pub use surface::PlaneFit;
 
 type Res<T> = Result<T, String>;

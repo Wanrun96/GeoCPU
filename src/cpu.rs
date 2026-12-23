@@ -162,6 +162,34 @@ impl Cpu {
             Op::Bound => self.b[out] = Some(GeoAlu::bounds(p(x)?, p(y)?)?),
             Op::Inside => self.f[out] = Some(GeoAlu::inside(p(x)?, read(&self.b, y, 'B')?)?),
             Op::Near => self.p[out] = Some(self.memory.nearest(p(x)?)?),
+            Op::Fit => {
+                let fit = self
+                    .memory
+                    .fit_plane(p(x)?, packed)?
+                    .ok_or("no unique plane normal")?;
+                self.n[out & 15] = Some(fit.normal);
+                self.d[out >> 4] = Some(fit.rms);
+            }
+            Op::Planar => {
+                self.f[out] = Some(GeoAlu::planar(
+                    read(&self.d, x, 'D')?,
+                    read(&self.r, y, 'R')?,
+                ));
+            }
+            Op::Knn => {
+                // Byte 3 is the full count, including 16. The query may be
+                // inside the output range. Commit only a complete result.
+                let keys = self.memory.nearest_k(p(x)?, packed)?;
+                if keys.len() != packed {
+                    return Err(format!(
+                        "GKNN requires {packed} addresses, found {}",
+                        keys.len()
+                    ));
+                }
+                for (slot, key) in self.p[out..out + packed].iter_mut().zip(keys) {
+                    *slot = Some(key);
+                }
+            }
             Op::Inclination => self.a[out] = Some(GeoAlu::inclination(p(x)?, p(y)?)?),
             Op::Plane => self.n[out] = Some(GeoAlu::plane(p(x)?, p(y)?, p(z)?)?),
             Op::Radius => {
@@ -183,19 +211,31 @@ impl Cpu {
 
     // Called only after a successful instruction. Keep the 0.1 trace stable.
     fn trace_line(&self, word: [u8; 4], next: usize) -> String {
-        let [code, i, j, _] = word.map(usize::from);
+        let [code, i, j, count] = word.map(usize::from);
         let (op, name, banks) = ISA[code];
+        let point = |index: usize| {
+            let p = self.p[index].unwrap();
+            format!("P{index} = F{} {:?} mm", p.frame, p.mm)
+        };
         let value = match op {
+            Op::Fit => {
+                let (n, d) = (i & 15, i >> 4);
+                let normal = self.n[n].unwrap();
+                format!(
+                    "N{n} = F{} {:.9?} | D{d} = {:.9} m",
+                    normal.frame(),
+                    normal.xyz(),
+                    self.d[d].unwrap().0
+                )
+            }
+            Op::Knn => (i..i + count).map(point).collect::<Vec<_>>().join(" | "),
             Op::Jump | Op::IfTrue | Op::IfFalse => format!("pc = {next}"),
             Op::Halt => "stopped".into(),
             Op::Radius => format!("R{i} = {} mm", self.r[i].unwrap().0),
             Op::Store => format!("mem[P{i}] = P{j}"),
             Op::Delta => format!("V{i} = {:?} mm", self.v[i].unwrap().mm),
             _ => match banks.as_bytes()[0] {
-                b'P' => {
-                    let p = self.p[i].unwrap();
-                    format!("P{i} = F{} {:?} mm", p.frame, p.mm)
-                }
+                b'P' => point(i),
                 b'V' => {
                     let v = self.v[i].unwrap();
                     format!("V{i} = F{} {:?} mm", v.frame, v.mm)

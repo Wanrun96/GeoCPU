@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GeoCPU 2.3 · Surface analysis</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#142f34;background:#eff3ef;font:15px/1.5 system-ui,sans-serif}
+header,.row,.tools,.legend,.legend span,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{background:#112e34;color:white;padding:16px 4%;font-size:14px}
+header strong{font-size:22px;letter-spacing:-.7px}header b{font:13px monospace;color:#86e2cf}
+header span{padding-left:16px;border-left:1px solid #517378}
+main{width:min(92%,1450px);margin:24px auto}
+.row,footer{justify-content:space-between}
+h1{font-size:clamp(23px,3vw,34px);line-height:1.15;letter-spacing:-1px;margin:6px 0}
+h2{font-size:20px;margin:4px 0 0}
+small,footer,dt{font-size:13px;color:#496467}
+select,button{font:inherit;color:inherit;padding:9px 13px;border:1px solid #b2c7c3;background:white;border-radius:7px;cursor:pointer;max-width:100%}
+button[aria-pressed=true]{background:#12645b;color:white;border-color:#12645b}
+button:hover,select:hover{border-color:#12645b}
+.tools{gap:6px;margin:20px 0 12px}
+.tools label{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:14px}
+input{accent-color:#12645b;max-width:130px}
+output{font-variant-numeric:tabular-nums;min-width:30px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 302px;border-radius:13px;overflow:hidden;background:white;border:1px solid #d5e0dc}
+.scene{background:#10232d;display:flex;flex-direction:column;min-width:0}
+canvas{display:block;width:100%;height:clamp(370px,59vh,745px);cursor:crosshair;outline-offset:-3px}
+.legend{color:#e2eceb;font-size:13px;justify-content:center;gap:9px 16px;padding:12px;border-top:1px solid #30505b}
+.legend span{gap:7px}.legend i{width:9px;height:9px;border-radius:50%}
+aside{padding:21px 22px}
+aside .row{gap:5px}
+#kind{color:#0d6559;min-height:32px}
+dl{margin:16px 0}
+dl div{padding:9px 0;border-top:1px solid #dae5e2}
+dd{margin:2px 0 0;font:14px/1.5 ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+#point{font-weight:600;overflow-wrap:anywhere}
+#totals{padding-top:12px;border-top:1px solid #dae5e2}
+#totals b{font-size:20px;font-variant-numeric:tabular-nums}
+footer{padding-top:14px;gap:6px 18px}
+a{color:#076354;text-underline-offset:2px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:0 12px}.tools label{margin-left:0}canvas{height:clamp(300px,89vw,530px)}}
+@media(max-width:580px){.tools button{font-size:13px;padding:10px 8px}.tools label{width:100%;margin-top:5px}input{flex:1;max-width:none}main{margin:16px auto}aside{padding:15px}.legend{font-size:12px}header{gap:9px}header span{font-size:12px;padding-left:9px}}
+</style>
+<header><strong>GeoCPU</strong><b>2.3</b><span>Surface analysis</span></header>
+<main>
+<div class="row"><div><h1>LiDAR point cloud</h1><small id="meta">Illinois · USGS 3DEP · 2017</small></div>
+<select aria-label="Tile" id="tile"></select></div>
+<div class="tools">
+<button data-layer="fit" aria-pressed="true">GeoCPU</button>
+<button data-layer="ref" aria-pressed="false">USGS labels</button>
+<button data-layer="check" aria-pressed="false">Roof comparison</button>
+<label>View tilt <input type="range" min="0" max="75" value="34" id="tilt"><output id="angle"></output></label>
+</div>
+<section class="layout">
+<div class="scene">
+<canvas id="cloud" tabindex="0" aria-label="LiDAR point cloud. Click a point or use the arrow keys to select one."></canvas>
+<div class="legend" id="legend"></div>
+</div>
+<aside aria-live="polite">
+<div class="row"><small id="point"></small><small id="node"></small></div>
+<h2 id="kind"></h2>
+<dl>
+<div><dt>USGS class</dt><dd id="ref"></dd></div>
+<div><dt>Plane slope</dt><dd id="slope"></dd></div>
+<div><dt>RMS residual</dt><dd id="error"></dd></div>
+<div><dt>Height above ground</dt><dd id="height"></dd></div>
+<div><dt>Unit normal (XYZ)</dt><dd id="normal"></dd></div>
+<div><dt>XYZ in metres · UTM 16N and NAVD88</dt><dd id="coords"></dd></div>
+</dl>
+<div id="totals"></div>
+</aside>
+</section>
+<footer><span>Select a point to inspect it. Set the tilt to 0° for a top view.</span>
+<a href="https://www.fisheries.noaa.gov/inport/item/72412">USGS · West Central Illinois</a></footer>
+</main>
+<script>
+"use strict";
+const tiles=/*DATA*/[];
+const $=id=>document.getElementById(id);
+const canvas=$("cloud"), ctx=canvas.getContext("2d");
+const labels={roof_candidate:"Roof candidate",terrain_candidate:"Terrain candidate",plane:"Plane",rough:"Rough surface",unsupported:"Outside sample support",degenerate:"No unique normal"};
+const source=["Conflicting labels","Unclassified","Ground","Low vegetation","Medium vegetation","High vegetation","Building","Noise"];
+const colors={
+  fit:[["Roof candidates","#ff9861"],["Terrain candidates","#5cdac2"],["Other planes","#adadff"],["Rough surface","#829bad"],["Other","#506876"]],
+  ref:[["Buildings","#ff9861"],["Ground","#5cdac2"],["Vegetation","#bbd96d"],["Unclassified","#829bad"],["Other","#506876"]],
+  check:[["Matched class 6","#5cdac2"],["Missed class 6","#ff9861"],["Candidate in another class","#e795ed"],["Other","#415966"]]
+};
+let layer="fit", points=[], selected=0, screen=[], order=[], scale=1;
+function category(p){
+  if(layer==="ref")return p[3]===6?0:p[3]===2?1:p[3]>=3&&p[3]<=5?2:p[3]===1?3:4;
+  if(layer==="check")return p[3]===6?(p[4]==="roof_candidate"?0:1):p[4]==="roof_candidate"?2:3;
+  return {roof_candidate:0,terrain_candidate:1,plane:2,rough:3}[p[4]]??4;
+}
+const fmt=(x,n=0)=>x==null?"—":x.toLocaleString("en-US",{minimumFractionDigits:n,maximumFractionDigits:n});
+function inspect(){
+  const p=points[selected];
+  $("point").textContent="Point "+fmt(selected);
+  $("kind").textContent=labels[p[4]];
+  $("ref").textContent=p[3]+" · "+source[p[3]];
+  $("slope").textContent=p[5]==null?"—":fmt(p[5],2)+"°";
+  $("error").textContent=p[6]==null?"—":fmt(p[6]*1000,1)+" mm";
+  $("height").textContent=p[7]==null?"No ground reference":fmt(p[7],3)+" m";
+  $("normal").textContent=p.slice(8).map(x=>fmt(x,3)).join("  ");
+  $("coords").textContent=p.slice(0,3).map(x=>fmt(x/1000,3)).join("   ");
+}
+function paint(){
+  if(!screen.length)return;
+  const w=canvas.clientWidth,h=canvas.clientHeight;
+  ctx.clearRect(0,0,w,h);
+  const size=Math.max(1.6,Math.min(4.0,scale*470));
+  for(const i of order){
+    const [x,y]=screen[i];
+    ctx.fillStyle=colors[layer][category(points[i])][1];
+    ctx.fillRect(x-size/2,y-size/2,size,size);
+  }
+  const [x,y]=screen[selected];
+  for(const [color,width] of [["#10232d",5],["#ffffff",2]]){
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);ctx.stroke();
+  }
+  ctx.fillStyle="#eef7f7";ctx.font="12px system-ui";ctx.fillText("10 m",16,h-16);
+  ctx.fillRect(16,h-10,10000*scale,2);
+}
+function project(){
+  if(!points.length)return;
+  const w=canvas.clientWidth,h=canvas.clientHeight,pixel=Math.min(devicePixelRatio||1,2);
+  canvas.width=w*pixel;canvas.height=h*pixel;ctx.setTransform(pixel,0,0,pixel,0,0);
+  const tilt=Number($("tilt").value);$("angle").textContent=tilt+"°";
+  const c=Math.cos(tilt*Math.PI/180),s=Math.sin(tilt*Math.PI/180);
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  screen=points.map(([x,y,z])=>{
+    const v=y*c+z*s;
+    minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,v);maxY=Math.max(maxY,v);
+    return [x,v,z*c-y*s];
+  });
+  scale=Math.min((w-32)/(maxX-minX),(h-55)/(maxY-minY));
+  for(const v of screen){
+    v[0]=w/2+(v[0]-(maxX+minX)/2)*scale;
+    v[1]=(h-23)/2-(v[1]-(maxY+minY)/2)*scale;
+  }
+  order=points.map((_,i)=>i).sort((a,b)=>screen[a][2]-screen[b][2]);
+  paint();
+}
+function chooseLayer(key){
+  layer=key;
+  for(const b of document.querySelectorAll("[data-layer]"))b.setAttribute("aria-pressed",String(key===b.dataset.layer));
+  $("legend").replaceChildren();
+  for(const [label,color] of colors[layer]){
+    const span=document.createElement("span"),i=document.createElement("i");
+    i.style.background=color;span.append(i,label);$("legend").append(span);
+  }
+  paint();
+}
+function chooseTile(){
+  const tile=tiles[Number($("tile").value)];
+  points=tile.points;
+  $("node").textContent=tile.node;
+  $("meta").textContent="Illinois · 2017 · "+fmt(points.length)+" points · K = 16 · 100 mm tolerance";
+  let refs=0,hits=0,total=0;
+  selected=0;
+  points.forEach((p,i)=>{
+    if(p[3]===6)refs++;
+    if(p[4]==="roof_candidate"){
+      total++;
+      if(p[3]===6){hits++;if(!selected||Math.abs(i-points.length/2)<Math.abs(selected-points.length/2))selected=i;}
+    }
+  });
+  $("totals").innerHTML="<b>"+fmt(hits)+" of "+fmt(total)+"</b><br>roof candidates match USGS class 6.<br><small>GeoCPU found "+fmt(100*hits/refs,1)+"% of all class 6 points.</small>";
+  inspect();project();
+}
+if(tiles.length){
+  tiles.forEach((t,i)=>$("tile").add(new Option("Tile "+(i+1)+" · "+t.node,i)));
+  $("tile").onchange=chooseTile;$("tilt").oninput=project;
+  for(const b of document.querySelectorAll("[data-layer]"))b.onclick=()=>chooseLayer(b.dataset.layer);
+  canvas.onclick=e=>{
+    const r=canvas.getBoundingClientRect();
+    let best=14*14;
+    for(const i of order){
+      const [x,y]=screen[i],d=(x-e.clientX+r.left)**2+(y-e.clientY+r.top)**2;
+      if(d<=best){best=d;selected=i;}
+    }
+    inspect();paint();
+  };
+  canvas.onkeydown=e=>{
+    const step={ArrowLeft:-1,ArrowRight:1,ArrowUp:100,ArrowDown:-100}[e.key];
+    if(!step)return;
+    e.preventDefault();selected=(selected+step+points.length)%points.length;inspect();paint();
+  };
+  chooseTile();chooseLayer("fit");
+  new ResizeObserver(project).observe(canvas);
+}else{
+  $("meta").textContent="Generate the report with examples/verify_surfaces.py and the --output option.";
+}
+</script>
+</html>

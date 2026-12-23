@@ -1,19 +1,27 @@
 #![forbid(unsafe_code)]
 mod input;
 
-use geocpu::{BatchPlan, Cpu, Point, PointBlock, Program};
+use geocpu::{BatchPlan, Cpu, GeoAlu, GeoRam, GroundModel, Point, PointBlock, Program, Radius};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 
-const HELP: &str = "GeoCPU 2.0
+const HELP: &str = concat!(
+    "GeoCPU ",
+    env!("CARGO_PKG_VERSION"),
+    "
   geocpu [PROGRAM.geo]
   geocpu batch PROGRAM.geo POINTS.csv [--summary]
   geocpu batch PROGRAM.geo POINTS.las --las-metres [--class N] [--summary]
+  geocpu knn POINTS.csv QUERIES.csv K
+  geocpu knn POINTS.las QUERIES.csv K --las-metres [--class N]
+  geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N]
+  geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N]
 
 CSV requires x_mm,y_mm,z_mm. LAS requires uncompressed metric XYZ.
-Inputs must already share the program's Cartesian frame.";
+Inputs must already share the program's Cartesian frame."
+);
 const BLOCK: usize = 65_536;
 
 struct Stream<W> {
@@ -135,39 +143,202 @@ fn program(path: &Path) -> Result<Program, String> {
     Program::assemble(&source)
 }
 
-fn batch(source: &Path, path: &Path, flags: &[OsString]) -> Result<(), String> {
-    let (mut las, mut summary, mut class) = (false, false, None);
-    let mut iter = flags.iter();
-    while let Some(flag) = iter.next() {
-        match flag.to_str() {
-            Some("--summary") => summary = true,
-            Some("--las-metres") => las = true,
-            Some("--class") if class.is_none() => {
-                class = Some(
-                    iter.next()
-                        .and_then(|s| s.to_str())
-                        .and_then(|s| s.parse::<u8>().ok())
-                        .ok_or("expected --class 0..255")?,
-                );
+fn open_input(path: &Path) -> Result<BufReader<File>, String> {
+    File::open(path)
+        .map(BufReader::new)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Batch,
+    Knn,
+    Surface,
+}
+
+struct Options {
+    las: bool,
+    class: Option<u8>,
+    summary: bool,
+    ground: Option<OsString>,
+    tolerance: Radius,
+}
+
+impl Options {
+    fn parse(flags: &[OsString], mode: Mode) -> Result<Self, String> {
+        let (mut las, mut summary, mut class) = (false, false, None);
+        let (mut ground, mut tolerance) = (None, None);
+        let mut iter = flags.iter();
+        while let Some(flag) = iter.next() {
+            match flag.to_str() {
+                Some("--summary") if mode == Mode::Batch => summary = true,
+                Some("--ground") if mode == Mode::Surface && ground.is_none() => {
+                    ground = Some(iter.next().ok_or("expected --ground GROUND.csv")?.clone());
+                }
+                Some("--rms-mm") if mode == Mode::Surface && tolerance.is_none() => {
+                    tolerance = Some(
+                        iter.next()
+                            .and_then(|v| v.to_str())
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .ok_or("expected --rms-mm in 0..4294967295")?,
+                    );
+                }
+                Some("--las-metres") => las = true,
+                Some("--class") if class.is_none() => {
+                    class = Some(
+                        iter.next()
+                            .and_then(|s| s.to_str())
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .ok_or("expected --class 0..255")?,
+                    );
+                }
+                _ => return Err(HELP.into()),
             }
-            _ => return Err(HELP.into()),
+        }
+        if !las && class.is_some() {
+            return Err("--class requires --las-metres".into());
+        }
+        Ok(Self {
+            las,
+            class,
+            summary,
+            ground,
+            tolerance: Radius(tolerance.unwrap_or(100)),
+        })
+    }
+
+    fn read(
+        &self,
+        input: BufReader<File>,
+        add: impl FnMut(u64, [i64; 3]) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        if self.las {
+            input::las(input, self.class, add)
+        } else {
+            input::csv(input, add)
         }
     }
-    if !las && class.is_some() {
-        return Err("--class requires --las-metres".into());
-    }
+}
+
+fn batch(source: &Path, path: &Path, flags: &[OsString]) -> Result<(), String> {
+    let opts = Options::parse(flags, Mode::Batch)?;
     let plan = BatchPlan::compile(&program(source)?)?;
-    let input = BufReader::new(File::open(path).map_err(|e| format!("{}: {e}", path.display()))?);
-    let mut stream = Stream::new(plan, BufWriter::new(io::stdout().lock()), summary)
+    let input = open_input(path)?;
+    let mut stream = Stream::new(plan, BufWriter::new(io::stdout().lock()), opts.summary)
         .map_err(|e| e.to_string())?;
-    let add = |id, mm| stream.add(id, mm);
-    let rows = if las {
-        input::las(input, class, add)
-    } else {
-        input::csv(input, add)
-    };
+    let rows = opts.read(input, |id, mm| stream.add(id, mm));
     output_status(rows.and_then(|count| stream.finish(count)))
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn spatial_query(
+    mode: Mode,
+    path: &Path,
+    queries: &Path,
+    k: usize,
+    flags: &[OsString],
+) -> Result<(), String> {
+    let opts = Options::parse(flags, mode)?;
+    if mode == Mode::Surface && k < 3 {
+        return Err("surface requires K >= 3".into());
+    }
+    let input = open_input(queries)?;
+    let mut ram = GeoRam::default();
+    opts.read(open_input(path)?, |_, mm| {
+        let key = Point { frame: 1, mm };
+        ram.store(key, key).map_err(io::Error::other)
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    ram.prepare(1)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let out = BufWriter::new(io::stdout().lock());
+    let result = if mode == Mode::Surface {
+        let ground = opts
+            .ground
+            .as_deref()
+            .map(|path| read_ground(Path::new(path)))
+            .transpose()?;
+        write_surfaces(&mut ram, input, k, ground, opts.tolerance, out)
+    } else {
+        write_neighbors(&mut ram, input, k, out)
+    };
+    output_status(result).map_err(|e| format!("{}: {e}", queries.display()))
+}
+
+fn read_ground(path: &Path) -> Result<GroundModel, String> {
+    let mut ground = GroundModel::default();
+    let count = input::csv(open_input(path)?, |_, mm| {
+        ground
+            .store(Point { frame: 1, mm })
+            .map_err(io::Error::other)
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    if count == 0 {
+        return Err(format!("{}: empty ground model", path.display()));
+    }
+    Ok(ground)
+}
+
+fn write_surfaces(
+    ram: &mut GeoRam,
+    queries: impl io::BufRead,
+    k: usize,
+    mut ground: Option<GroundModel>,
+    tolerance: Radius,
+    mut out: impl Write,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "query,nx,ny,nz,rms_m,slope_deg,aspect_deg,above_ground_m,surface"
+    )?;
+    input::csv(queries, |id, mm| {
+        let q = Point { frame: 1, mm };
+        let Some(fit) = ram.fit_plane(q, k).map_err(io::Error::other)? else {
+            return writeln!(out, "{id},,,,,,,,degenerate");
+        };
+        let height = match &mut ground {
+            Some(model) => model
+                .height_above(q, Radius(30_000))
+                .map_err(io::Error::other)?,
+            None => None,
+        };
+        let class = fit
+            .classify(q, height, tolerance)
+            .map_err(io::Error::other)?;
+        let [nx, ny, nz] = fit.normal.xyz();
+        let slope = GeoAlu::slope(fit.normal).0;
+        let aspect = GeoAlu::aspect(fit.normal)
+            .map(|a| a.0.to_string())
+            .unwrap_or_default();
+        let above = height.map(|h| h.0.to_string()).unwrap_or_default();
+        writeln!(
+            out,
+            "{id},{nx},{ny},{nz},{},{slope},{aspect},{above},{}",
+            fit.rms.0,
+            class.as_str()
+        )
+    })?;
+    out.flush()
+}
+
+fn write_neighbors(
+    ram: &mut GeoRam,
+    queries: impl io::BufRead,
+    k: usize,
+    mut out: impl Write,
+) -> io::Result<()> {
+    writeln!(out, "query,rank,x_mm,y_mm,z_mm,distance_m")?;
+    input::csv(queries, |id, mm| {
+        let query = Point { frame: 1, mm };
+        let keys = ram.nearest_k(query, k).map_err(io::Error::other)?;
+        for (i, key) in keys.into_iter().enumerate() {
+            let [x, y, z] = key.mm;
+            let distance = GeoAlu::distance(query, key).map_err(io::Error::other)?.0;
+            writeln!(out, "{id},{},{x},{y},{z},{distance}", i + 1)?;
+        }
+        Ok(())
+    })?;
+    out.flush()
 }
 
 // A downstream reader such as head may finish before the program does.
@@ -194,7 +365,20 @@ fn main() -> Result<(), String> {
         [command, source, path, flags @ ..] if command == "batch" => {
             return batch(source.as_ref(), path.as_ref(), flags)
         }
-        [path] if path != "batch" => program(path.as_ref())?,
+        [command, path, queries, count, flags @ ..] if command == "knn" || command == "surface" => {
+            let k = count
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+                .ok_or("K must be a positive integer")?;
+            let mode = if command == "surface" {
+                Mode::Surface
+            } else {
+                Mode::Knn
+            };
+            return spatial_query(mode, path.as_ref(), queries.as_ref(), k, flags);
+        }
+        [path] if path != "batch" && path != "knn" && path != "surface" => program(path.as_ref())?,
         _ => return Err(HELP.into()),
     };
     let mut output = io::stdout().lock();

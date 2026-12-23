@@ -1,10 +1,12 @@
 # GeoCPU
 
-**A coordinate-native virtual machine in Rust** · v2.0.0 · Research prototype by [@Wanrun96](https://github.com/Wanrun96)
+**A coordinate-native virtual machine in Rust** · v2.3.0 · Research prototype by [@Wanrun96](https://github.com/Wanrun96)
 
 GeoCPU treats a 3D position as both a typed register value and a memory address. Its instructions move points, measure distances, query spatial memory and branch on geometric conditions. The project explores one question in Native Spatial Computing (NSC). Can a program express operations directly in terms of positions and still approach the speed of a specialized Rust loop?
 
-[Try the demo](#try-the-demo) · [ISA](docs/isa.md) · [LiDAR and CSV](docs/point-clouds.md) · [Benchmarks](docs/benchmark.md) · [FPGA experiment](rtl/README.md)
+[Try the demo](#try-the-demo) · [ISA](docs/isa.md) · [LiDAR and CSV](docs/point-clouds.md) · [Benchmarks](docs/benchmark.md) · [FPGA experiment](rtl/README.md) · [Research guide](docs/literature/README.md) · [BibTeX](docs/literature/geocpu.bib)
+
+**New in 2.3** · [GFIT and GPLANAR](docs/isa.md#local-plane-fitting) estimate a normal and test the residual across a neighbourhood. The [surface command](docs/point-clouds.md#local-surface-analysis) uses ground controls to identify candidate roof and terrain patches. Try the [two-slope example](#estimate-a-surface-from-neighbours) or inspect the [Illinois LiDAR evaluation](docs/benchmark.md#surface-analysis-on-illinois-lidar).
 
 ## Try the demo
 
@@ -27,7 +29,7 @@ HALT
 
 ## Run from source
 
-The core, CLI and trace generator use only the Rust standard library. The project was tested with Rust 1.85.0 and Cargo. Run these commands in the directory containing [Cargo.toml](Cargo.toml).
+The core, CLI and trace generator use only the Rust standard library. Version 2.3 was tested with Rust 1.100.0 and Cargo. Run these commands in the directory containing [Cargo.toml](Cargo.toml).
 
 ```sh
 cargo run --locked --offline -- examples/walk.geo
@@ -44,7 +46,7 @@ The first command prints each executed instruction with its PC, four bytes and r
 | Path | Use it for | Implementation |
 | --- | --- | --- |
 | Direct Rust | Individual checked geometry operations | [GeoAlu](src/alu.rs) |
-| Scalar interpreter | All 26 encodings, loops, memory, traces and diagnostics | [Program](src/program.rs) and [Cpu](src/cpu.rs) |
+| Scalar interpreter | All 29 encodings, loops, memory, traces and diagnostics | [Program](src/program.rs) and [Cpu](src/cpu.rs) |
 | Batch execution | Many points tested against one center or box | [BatchPlan and PointBlock](src/batch.rs) |
 
 The batch compiler binds each input point to P0. It evaluates constant setup once and runs a single GDIST, GWITHIN or GINSIDE over three packed columns. Other programs receive an explicit compilation error. Use the scalar interpreter for their full semantics.
@@ -56,6 +58,8 @@ The CLI streams integer CSV or uncompressed metric LAS 1.2–1.4 in blocks of up
 In a repeated single-threaded experiment on **10 million synthetic points**, the 0.2 scalar VM took 738 ms for 3D distances. A 2.0 batch on prepared columns took 21 ms. Packing the block took a further 117 ms. A direct Rust loop on the same prepared columns took 26 ms. The two packed paths changed order between sessions, so these results support similar performance on this workload. A direct loop over the original point records was cheaper for one query.
 
 On 65,536 stored addresses, 256 nearest-neighbor queries took 0.284 ms with a prepared index. Loading the address map took 11.470 ms and building the index took 6.638 ms. A local integer scan took 82.027 ms for the queries. The [measurement report](docs/benchmark.md) includes both sessions, independent checks, full LAS timings, compiler flags and reproduction commands.
+
+In a [separate Windows experiment](docs/benchmark.md#nearest-address-queries-after-writes), 1,024 new addresses were added to 65,536 synthetic keys, with one search after each insertion. Median time including final index preparation fell from 6.30 s in 2.0 to 7.74 ms in 2.1. When all 64 writes of the short run preceded all 64 searches, both versions took about 6 ms.
 
 ## A roof in six instructions
 
@@ -103,7 +107,60 @@ LOAD  P3 P2
 GDIST D0 P1 P3              # 0 m
 ```
 
-`LOAD` requires an exact address. `GNEAR` finds the closest stored **key** in the query frame. A subsequent `LOAD` retrieves its value. [GeoRAM](src/memory.rs) tracks each frame separately. It scans small frames and builds a reusable k-d tree for more than 16 keys. Distances are ranked exactly, with equal distances resolved by ascending X, Y and Z.
+`LOAD` requires an exact address. `GNEAR` finds the closest stored **key** in the query frame. A subsequent `LOAD` retrieves its value. [GeoRAM](src/memory.rs) ranks addresses by exact squared distance, then ascending X, Y and Z. Each frame has its own index.
+
+Try the [station example](examples/stations.geo). Each metre along a line gets a new address, with the previous station as its value. The query stays at 240.5 m. When the station at 241 m arrives, it ties with the one at 240 m. The smaller X wins. The final key in P4 is at 240 m, its stored predecessor in P5 is at 239 m and D0 reports 0.5 m.
+
+```sh
+cargo run --locked --offline -- examples/stations.geo
+cargo run --release --locked --offline --example inspect -- examples/stations.geo stations.html
+cargo run --release --locked --offline --example updates -- --long
+```
+
+In the offline replay, press **End** to see the final registers.
+
+After the first index build, new keys go into a buffer. Searches check that buffer and the existing trees. Larger groups of keys form small trees that merge as they grow. A Rust host can call `GeoRam::prepare(frame)` once before a long read-only phase to consolidate the index. The [update benchmark](docs/benchmark.md#nearest-address-queries-after-writes) measures both mixed operations and the cost of finishing with a single tree.
+
+### Find the K closest addresses
+
+The [four-station example](examples/knn.geo) asks for three neighbours of P0. The instruction writes P5, P6 and P7 in order. The first is 2 m away. The next two are both 3 m away, so the one at X = −3 m precedes the one at X = +3 m.
+
+```asm
+GKNN P5 P0 3
+GDIST D0 P0 P5
+GDIST D1 P0 P6
+GDIST D2 P0 P7
+```
+
+```sh
+cargo run --locked --offline -- examples/knn.geo
+cargo run --locked --offline --example inspect -- examples/knn.geo knn.html
+cargo run --release --locked --offline -- knn examples/points.csv examples/queries.csv 3
+```
+
+The [VM](docs/isa.md#k-nearest-addresses) requires K consecutive point registers and K distinct keys in the frame. The Rust method `ram.nearest_k(query, k)?` and the [CLI](docs/point-clouds.md#find-neighbours-in-a-point-cloud) can return more than 16 neighbours. Both return all available keys when K exceeds the number of addresses. An exact match ranks first.
+
+### Estimate a surface from neighbours
+
+The [fit program](examples/fit.geo) estimates a plane through six nearby addresses, then measures its inclination and downhill direction. D0 holds the root mean square (RMS) perpendicular distance in metres. The program accepts a fit within 50 mm.
+
+```asm
+RADIUS R0 50
+GFIT N0 D0 P6 6
+GPLANAR F0 D0 R0
+JFALSE F0 done
+GSLOPE A0 N0
+GASPECT A1 N0
+done:
+HALT
+```
+
+```sh
+cargo run --locked --offline -- examples/fit.geo
+cargo run --release --locked --offline -- surface examples/surface/cloud.csv examples/surface/queries.csv 6 --ground examples/surface/ground.csv
+```
+
+The second command queries both slopes, their ridge and a level patch of ground. The two slopes have opposite aspects (270° and 90°). At the ridge, a single plane gives 471 mm RMS, above the default 100 mm tolerance. The [Rust implementation](src/surface.rs) and [tests](tests/surfaces.rs) cover noisy samples, unstable normals and extreme coordinates.
 
 ## Hardware experiment
 

@@ -28,6 +28,9 @@ pub(crate) enum Op {
     IfTrue,
     IfFalse,
     Halt,
+    Knn,
+    Fit,
+    Planar,
 }
 
 // Wire opcode = row index. New encodings are appended to preserve existing programs.
@@ -58,6 +61,9 @@ pub(crate) const ISA: &[(Op, &str, &str)] = &[
     (Op::IfTrue, "JTRUE", "F"),          // 17 + label
     (Op::IfFalse, "JFALSE", "F"),        // 18 + label
     (Op::Halt, "HALT", ""),              // 19
+    (Op::Knn, "GKNN", "PP"),             // 1A + number of result registers
+    (Op::Fit, "GFIT", "NDP"),            // 1B + number of neighbours
+    (Op::Planar, "GPLANAR", "FDR"),      // 1C
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -86,7 +92,7 @@ fn arity(op: Op, banks: &str) -> usize {
     match op {
         Op::Point | Op::Vector => 5,
         Op::Angle | Op::Radius => 2,
-        Op::Jump | Op::IfTrue | Op::IfFalse => banks.len() + 1,
+        Op::Jump | Op::IfTrue | Op::IfFalse | Op::Knn | Op::Fit => banks.len() + 1,
         _ => banks.len(),
     }
 }
@@ -191,6 +197,30 @@ impl Program {
             }
         }
         let literal = match op {
+            Op::Fit => {
+                // Pack the two destinations in byte 1, leaving a full byte
+                // for the neighbour count and byte 2 for the query point.
+                word[1] |= word[2] << 4;
+                word[2] = word[3];
+                word[3] = t[4]
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|&k| k >= 3)
+                    .ok_or("GFIT expects a count in 3..255")?;
+                return Ok(word);
+            }
+            Op::Knn => {
+                let k = t[3]
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|k| (1..=16).contains(k))
+                    .ok_or("GKNN expects a count in 1..16")?;
+                if word[1] + k > 16 {
+                    return Err("GKNN output range exceeds P15".into());
+                }
+                word[3] = k;
+                return Ok(word);
+            }
             Op::Point | Op::Vector => {
                 let frame = t[2].parse().map_err(|_| "invalid frame")?;
                 let mut mm = [0; 3];

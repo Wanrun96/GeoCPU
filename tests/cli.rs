@@ -3,6 +3,10 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn run(input: &[u8], program: &str, options: &[&str]) -> Output {
+    run_with_input(input, &["batch", program], options)
+}
+
+fn run_with_input(input: &[u8], prefix: &[&str], options: &[&str]) -> Output {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("geocpu-{}-{id}.input", std::process::id()));
@@ -11,7 +15,7 @@ fn run(input: &[u8], program: &str, options: &[&str]) -> Output {
         .write_all(input)
         .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_geocpu"))
-        .args(["batch", program])
+        .args(prefix)
         .arg(&path)
         .args(options)
         .output()
@@ -31,6 +35,67 @@ fn ok(out: Output) -> String {
 
 const RADIUS: &str = "examples/radius.geo";
 const DISTANCE: &str = "examples/distance.geo";
+const PATCHES: &str = "examples/surface/queries.csv";
+const GROUND: &str = "examples/surface/ground.csv";
+
+#[test]
+fn surface_separates_roof_faces_ridge_and_ground() {
+    let data = include_bytes!("../examples/surface/cloud.csv");
+    let out = ok(run_with_input(
+        data,
+        &["surface"],
+        &[PATCHES, "6", "--ground", GROUND],
+    ));
+    let rows = out
+        .lines()
+        .skip(1)
+        .map(|row| row.split(',').collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| row.len() == 9));
+    assert_eq!(&rows[0][6..], ["270", "9", "roof_candidate"]);
+    assert_eq!(&rows[1][6..], ["90", "9", "roof_candidate"]);
+    assert_eq!(rows[2][8], "rough");
+    assert_eq!(&rows[3][6..], ["", "0", "terrain_candidate"]);
+    let no_ground = ok(run_with_input(
+        data,
+        &["surface"],
+        &[PATCHES, "6", "--rms-mm", "0"],
+    ));
+    assert_eq!(
+        no_ground.lines().filter(|s| s.ends_with(",,plane")).count(),
+        3
+    );
+}
+
+#[test]
+fn surface_keeps_degenerate_rows_and_rejects_bad_options() {
+    let line = b"x_mm,y_mm,z_mm\n0,0,0\n1,0,0\n2,0,0\n";
+    let out = ok(run_with_input(line, &["surface"], &[QUERIES, "3"]));
+    assert_eq!(
+        out.lines().skip(1).collect::<Vec<_>>(),
+        ["0,,,,,,,,degenerate", "1,,,,,,,,degenerate"]
+    );
+    for args in [
+        &[PATCHES, "2"][..],
+        &[PATCHES, "4"],
+        &[PATCHES, "3", "--ground"],
+        &[PATCHES, "3", "--ground", "demo.geo"],
+        &[PATCHES, "3", "--rms-mm", "-1"],
+        &[PATCHES, "3", "--summary"],
+        &[PATCHES, "3", "--class", "6"],
+    ] {
+        assert!(
+            !run_with_input(line, &["surface"], args).status.success(),
+            "{args:?}"
+        );
+    }
+    assert!(
+        !run_with_input(line, &["knn"], &[PATCHES, "2", "--ground", GROUND])
+            .status
+            .success()
+    );
+}
 
 #[test]
 fn csv_boundary_distance_rebase_and_empty_output() {
@@ -204,6 +269,7 @@ fn closing_the_output_pipe_is_a_normal_exit() {
     for args in [
         &["examples/roof.geo"][..],
         &["batch", "examples/radius.geo", "examples/points.csv"],
+        &["knn", "examples/points.csv", "examples/queries.csv", "3"],
     ] {
         let (writer, reader) = UnixStream::pair().unwrap();
         drop(reader);
@@ -218,5 +284,60 @@ fn closing_the_output_pipe_is_a_normal_exit() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stderr.is_empty());
+    }
+}
+
+const QUERIES: &str = "examples/queries.csv";
+const KNN_HEADER: &str = "query,rank,x_mm,y_mm,z_mm,distance_m\n";
+
+#[test]
+fn knn_reuses_the_cloud_and_ranks_distinct_xyz_per_query() {
+    let csv = b"x_mm,y_mm,z_mm\n3000,4000,0\n3000,4000,1\n3000,4000,0\n";
+    let out = ok(run_with_input(csv, &["knn"], &[QUERIES, "999"]));
+    let rows = out
+        .strip_prefix(KNN_HEADER)
+        .unwrap()
+        .lines()
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0], "0,1,3000,4000,0,5");
+    assert!(rows[1].starts_with("0,2,3000,4000,1,"));
+    assert_eq!(rows[2], "1,1,3000,4000,1,0");
+    assert_eq!(rows[3], "1,2,3000,4000,0,0.001");
+}
+
+#[test]
+fn knn_filters_las_before_search_and_rejects_empty_selections() {
+    let data = las(4, 6);
+    let params = [QUERIES, "3", "--las-metres", "--class", "6"];
+    let result = ok(run_with_input(&data, &["knn"], &params));
+    assert!(result.starts_with(&format!("{KNN_HEADER}0,1,3000,-4000,0,5\n")));
+    assert_eq!(result.lines().count(), 3);
+    let empty = run_with_input(
+        &data,
+        &["knn"],
+        &[QUERIES, "3", "--las-metres", "--class", "1"],
+    );
+    assert!(!empty.status.success());
+    assert!(empty.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("no stored address"));
+}
+
+#[test]
+fn knn_rejects_invalid_counts_flags_and_queries() {
+    let csv = include_bytes!("../examples/points.csv");
+    for args in [
+        &[QUERIES, "0"][..],
+        &[QUERIES, "-1"],
+        &[QUERIES, "3.5"],
+        &[QUERIES, "2", "--summary"],
+        &[QUERIES, "3", "--class", "6"],
+        &[QUERIES, "1", "--las-metres"],
+        &["examples/knn.geo", "2"],
+    ] {
+        assert!(
+            !run_with_input(csv, &["knn"], args).status.success(),
+            "{args:?}"
+        );
     }
 }
