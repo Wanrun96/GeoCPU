@@ -1,8 +1,12 @@
-# GeoCPU
+# GeoCPU 0.2
 
-**A coordinate-native virtual machine written in Rust** · v0.2.0 · Research prototype by [@Wanrun96](https://github.com/Wanrun96)
+[Project map](https://github.com/Wanrun96/GeoCPU/blob/main/docs/README.md) · [Русский обзор](https://github.com/Wanrun96/GeoCPU/blob/main/README.ru.md) · [Research guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/literature/README.md) · [License](LICENSE)
 
-GeoCPU treats a 3D position as both a register value and a memory address. Its instruction set distinguishes points, displacements, distances, angles, area vectors, surface normals, boxes and flags. The project is part of Native Spatial Computing (NSC).
+**GeoCPU 0.2** introduces typed operations on points, displacements, normals and bounding boxes. This is a historical development branch. See [GeoCPU 3.0](https://github.com/Wanrun96/GeoCPU/tree/feat/geocpu-3.0) for LiDAR reconstruction and the programmable SystemVerilog core.
+
+> **[All rights reserved](LICENSE).** You may read the code on GitHub. The commands below document the author's experiments. Building, running or reusing the code requires [written permission](https://github.com/Wanrun96/GeoCPU/issues/new?title=GeoCPU%20permission%20request), subject to applicable law and GitHub's terms.
+
+This Rust virtual machine treats a 3D position as both a register value and a memory address. Its instruction set distinguishes points, displacements, distances, angles, area vectors, surface normals, boxes and flags. The project is part of Native Spatial Computing (NSC).
 
 [Quick start](#quick-start) · [Instruction reference](docs/isa.md) · [Performance experiment](docs/benchmark.md)
 
@@ -82,3 +86,5 @@ In the [first measured run](docs/benchmark.md), the two paths agreed on every in
 GeoCPU 0.2 is a software interpreter on a conventional CPU. Programs run sequentially. There is no hardware backend or automatic CRS transformation. Supply a local Cartesian frame with consistent units and vertical reference. For geographic coordinates, convert longitude, latitude and height to suitable metric coordinates before execution.
 
 The [tests](tests) cover the original VM, the new instructions, integer limits, round-off, invalid geometry and frame checks. The two examples use synthetic data. Real-world LiDAR accuracy and throughput remain open research questions.
+
+© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96) · [All rights reserved](LICENSE)
