@@ -1,14 +1,16 @@
 # GeoCPU
 
-**A coordinate-native virtual machine written in Rust** · v0.2.0 · Research prototype by [@Wanrun96](https://github.com/Wanrun96)
+[По-русски](README.ru.md) · [Instruction set](docs/isa.md) · [Benchmarks](docs/benchmark.md) · [All rights reserved](LICENSE)
 
-GeoCPU treats a 3D position as both a register value and a memory address. Its instruction set distinguishes points, displacements, distances, angles, area vectors, surface normals, boxes and flags. The project is part of Native Spatial Computing (NSC).
+GeoCPU is an experimental **Rust virtual machine for 3D geometry**. A point can be both a value in a register and a **memory address**. For example, a program can use the coordinates of a survey station to look up a point on the roof directly above it.
 
-[Quick start](#quick-start) · [Instruction reference](docs/isa.md) · [Performance experiment](docs/benchmark.md)
+The [`main` branch](https://github.com/Wanrun96/GeoCPU/tree/main) contains **GeoCPU 0.2**. The [**2.3 development branch**](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3) adds indexed spatial queries, LiDAR point cloud processing and local plane fitting.
 
-## A roof in six instructions
+## How steep is the roof?
 
-Three points define a plane. In this example the roof drops 3 metres over a horizontal run of 6 metres to the east. The northern edge stays level.
+The [roof example](examples/roof.geo) starts with three survey points. From `P0`, the roof drops 3 m over 6 m to the east. A point 8 m to the north sits at the same height as `P0`.
+
+![Roof plane through P0, P1 and P2. Its normal N0 gives a slope of 26.565051 degrees and a downhill direction of 90 degrees east.](docs/roof.svg)
 
 ```asm
 POINT P0 1 0    0    20000
@@ -20,39 +22,11 @@ GSLOPE  A0 N0
 GASPECT A1 N0
 ```
 
-The three coordinates after the frame ID are east, north and up in millimetres. GeoCPU reports a slope of **26.565051°** and a downhill aspect of **90°** (east). Reversing the order of the last two points flips the normal and leaves both measurements unchanged.
+The `1` selects a coordinate frame. The next three numbers are east, north and up in millimetres. `GNORMAL` finds a unit vector perpendicular to the roof. From that vector, `GSLOPE` measures the **26.565051°** incline and `GASPECT` gives the downhill direction, **90° clockwise from north**.
 
-The [complete roof program](examples/roof.geo) also derives the same normal from a cross product, checks a midpoint against a bounding box, rotates an edge and finds the closest stored vertex.
+## How can a point be an address?
 
-## Quick start
-
-GeoCPU uses only the Rust standard library. The prototype was tested with Rust 1.85 and Cargo. From the directory containing [Cargo.toml](Cargo.toml), run the roof example and the test suite.
-
-```sh
-cargo run --locked --offline -- examples/roof.geo
-cargo test --locked --offline
-```
-
-Each trace line contains the program counter, four instruction bytes, the decoded operation and its result. The first three calculations in the roof example produce the following output.
-
-```text
-0003  [13, 00, 00, 21]  GNORMAL N0 = F1 [0.447213595, 0.000000000, 0.894427191]
-0004  [0C, 00, 00, 00]  GSLOPE  A0 = 26.565051 deg
-0005  [0D, 01, 00, 00]  GASPECT A1 = 90.000000 deg
-```
-
-With no file argument, `cargo run --locked --offline` runs the original [0.1 demo](demo.geo). Its [trace](trace.txt) is covered by a compatibility test. To run your own program, replace `examples/roof.geo` with the path to a UTF-8 text file. Use uppercase mnemonics, whitespace-separated operands and `#` for comments.
-
-## What the machine checks
-
-- **Types.** The assembler accepts `GMOVE P3 P2 V0` because translation takes a position and a displacement. It rejects `GMOVE P3 P2 P1` because the last operand is another position.
-- **Coordinate frames.** Every point and vector carries a caller-assigned frame ID. Mixing frames in a geometric calculation stops execution at the offending instruction.
-- **Geometry.** Three collinear points have no unique plane normal. A flat roof has zero slope and no downhill aspect. A request for an undefined result returns an error with the source line and program counter.
-- **Units.** A displacement has units of millimetres. The cross product of two displacements has units of square millimetres and goes into a separate register bank.
-
-### Addressing by position
-
-Registers containing the same position in the same frame address the same entry. This program writes through P0 and reads through P2.
+`P0` holds a station on the ground. `P1` holds a point on the roof directly above it. The program writes through `P0` and reads through a different register, `P2`.
 
 ```asm
 POINT P0 1 2000 3000 0
@@ -60,25 +34,37 @@ POINT P1 1 2000 3000 9000
 STORE P0 P1
 POINT P2 1 2000 3000 0
 LOAD  P3 P2
-GDIST D0 P1 P3              # 0 m
+GDIST D0 P0 P3
 ```
 
-`LOAD` requires an exact address. `GNEAR` finds the closest stored **key** in the query frame. A subsequent `LOAD` retrieves its value. Version 0.2 scans the keys in that frame. Large point clouds will require a spatial index.
+The frame and all three coordinates match, so `LOAD` retrieves the roof point. The distance in `D0` is **9 m**. When the exact address is unknown, `GNEAR` finds the nearest stored address in the same frame.
 
-## Direct Rust and interpreted execution
+The [assembler](src/program.rs) checks operand types. The [interpreter](src/cpu.rs) rejects calculations that mix coordinate frames. Both examples use local Cartesian coordinates. GeoCPU expects geographic coordinates to be projected into a metric frame first.
 
-[GeoAlu](src/alu.rs) exposes the geometry functions directly in Rust. [Program](src/program.rs) assembles text into instructions and a literal pool. [Cpu](src/cpu.rs) executes those instructions with the same geometry functions. A host program can supply fresh input points with `Cpu::set_point` and reuse a compiled program with `Cpu::run_quiet`.
+## LiDAR point clouds in 2.3
 
-Run the [comparison](examples/compare.rs) to check agreement and measure the cost of the interpreter on 100,000 synthetic point pairs and 100,000 synthetic triangles.
+The [point cloud tools](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/point-clouds.md) read integer CSV and uncompressed metric LAS 1.2–1.4. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
 
-```sh
-cargo run --release --locked --offline --example compare
-```
+In the [two-slope example](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3/examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
 
-In the [first measured run](docs/benchmark.md), the two paths agreed on every input. The interpreter took 1.43× the direct execution time for distance and 1.17× for slope and aspect. These ratios describe one CPU and build.
+| Query location | Downhill direction | Local classification |
+| --- | --- | --- |
+| West face | 270° west | `roof_candidate` |
+| East face | 90° east | `roof_candidate` |
+| Ridge | Undefined | `rough` |
+| Level ground | Undefined | `terrain_candidate` |
 
-## Scope
+These labels describe small patches. The [Illinois LiDAR evaluation](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
 
-GeoCPU 0.2 is a software interpreter on a conventional CPU. Programs run sequentially. There is no hardware backend or automatic CRS transformation. Supply a local Cartesian frame with consistent units and vertical reference. For geographic coordinates, convert longitude, latitude and height to suitable metric coordinates before execution.
+## Further reading
 
-The [tests](tests) cover the original VM, the new instructions, integer limits, round-off, invalid geometry and frame checks. The two examples use synthetic data. Real-world LiDAR accuracy and throughput remain open research questions.
+- [GeoCPU 0.2 guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/guide-0.2.md) covers typed registers, instruction traces and comparisons with direct Rust calls.
+- [GeoCPU 2.3 guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
+- [FPGA experiment](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/rtl/README.md) compares a standalone SystemVerilog spatial filter with the Rust implementation.
+- The [research guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/geocpu.bib) lists all 26 references.
+
+## License
+
+© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96). **[All rights reserved](LICENSE).**
+
+You may read the source and documentation on GitHub. Beyond the rights granted by GitHub's terms and applicable law, running, copying, modifying or redistributing the project requires prior written permission from the author.
