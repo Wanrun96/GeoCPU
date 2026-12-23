@@ -22,7 +22,8 @@ const HELP: &str = concat!(
   geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N] [--robust]
   geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N]
 
-CSV requires x_mm,y_mm,z_mm. LAS requires uncompressed metric XYZ.
+CSV requires x_mm,y_mm,z_mm. Use --las-metres for metric LAS, LAZ or COPC.
+Optionally crop any input cloud with --box-mm X0 Y0 Z0 X1 Y1 Z1.
 Inputs must already share the program's Cartesian frame."
 );
 const BLOCK: usize = 65_536;
@@ -169,6 +170,7 @@ struct Options {
     robust: bool,
     k: usize,
     gap: Radius,
+    crop: Option<input::Crop>,
 }
 
 impl Options {
@@ -177,9 +179,23 @@ impl Options {
         let (mut ground, mut tolerance) = (None, None);
         let mut robust = false;
         let (mut k, mut gap) = (None, None);
+        let mut crop = None;
         let mut iter = flags.iter();
         while let Some(flag) = iter.next() {
             match flag.to_str() {
+                Some("--box-mm") if crop.is_none() => {
+                    let mut bounds = [0i64; 6];
+                    for x in &mut bounds {
+                        *x = iter
+                            .next()
+                            .and_then(|v| v.to_str()?.parse().ok())
+                            .ok_or("expected --box-mm X0 Y0 Z0 X1 Y1 Z1")?;
+                    }
+                    if (0..3).any(|i| bounds[i] > bounds[i + 3]) {
+                        return Err("inverted --box-mm".into());
+                    }
+                    crop = Some(input::Crop(bounds));
+                }
                 Some("--summary") if mode == Mode::Batch => summary = true,
                 Some("--robust") if mode == Mode::Surface && !robust => robust = true,
                 Some("--k") if mode == Mode::Reconstruct && k.is_none() => {
@@ -237,18 +253,26 @@ impl Options {
             robust,
             k: k.unwrap_or(16),
             gap: Radius(gap.unwrap_or(4000)),
+            crop,
         })
     }
 
     fn read(
         &self,
         input: BufReader<File>,
-        add: impl FnMut(u64, [i64; 3]) -> io::Result<()>,
+        mut add: impl FnMut(u64, [i64; 3]) -> io::Result<()>,
     ) -> io::Result<u64> {
+        let selected = |row, p| {
+            if self.crop.is_none_or(|b| b.contains(p)) {
+                add(row, p)
+            } else {
+                Ok(())
+            }
+        };
         if self.las {
-            input::las(input, self.class, add)
+            input::las(input, self.class, self.crop, selected)
         } else {
-            input::csv(input, add)
+            input::csv(input, selected)
         }
     }
 }

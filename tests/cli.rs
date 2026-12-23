@@ -35,6 +35,55 @@ fn ok(out: Output) -> String {
 
 const RADIUS: &str = "examples/radius.geo";
 const DISTANCE: &str = "examples/distance.geo";
+
+#[test]
+fn closed_crop_preserves_row_ids_for_csv_and_rejects_bad_boxes() {
+    let data = include_bytes!("../examples/points.csv");
+    let flags = ["--box-mm", "3000", "4000", "0", "3000", "4000", "1"];
+    let csv = b"x_mm,y_mm,z_mm\n-2,0,0\n3000,4000,0\n3000,4000,1\n3000,4000,2\n";
+    assert_eq!(ok(run(csv, RADIUS, &flags)), "row,match\n1,1\n2,0\n");
+    assert!(
+        !run(data, RADIUS, &["--box-mm", "1", "1", "1", "0", "2", "2"])
+            .status
+            .success()
+    );
+    assert!(!run(data, RADIUS, &flags[..6]).status.success());
+}
+
+#[test]
+fn laz_stream_decodes_chunks_and_class_before_filtering() {
+    use laz::{LasZipCompressor, LazItemRecordBuilder, LazVlr, LazVlrBuilder};
+    use std::io::Cursor;
+    let raw = las(2, 1);
+    let items = LazItemRecordBuilder::default_for_point_format_id(1, 72 - 28).unwrap();
+    let vlr = LazVlrBuilder::new(items).with_fixed_chunk_size(1).build();
+    let mut record = Vec::new();
+    vlr.write_to(&mut record).unwrap();
+    let mut header = raw[..227].to_vec();
+    let start = 227 + 54 + record.len();
+    header[96..100].copy_from_slice(&(start as u32).to_le_bytes());
+    header[100] = 1;
+    header[104] |= 0x80;
+    let mut desc = [0u8; 54];
+    desc[2..2 + LazVlr::USER_ID.len()].copy_from_slice(LazVlr::USER_ID.as_bytes());
+    desc[18..20].copy_from_slice(&LazVlr::RECORD_ID.to_le_bytes());
+    desc[20..22].copy_from_slice(&(record.len() as u16).to_le_bytes());
+    header.extend(desc);
+    header.extend(record);
+    let mut out = Cursor::new(header);
+    out.set_position(start as u64);
+    let mut zip = LasZipCompressor::new(&mut out, vlr).unwrap();
+    zip.compress_many(&raw[239..]).unwrap();
+    zip.done().unwrap();
+    drop(zip);
+    let data = out.into_inner();
+    for opts in [&["--las-metres"][..], &["--las-metres", "--class", "2"]] {
+        assert_eq!(ok(run(&data, RADIUS, opts)), ok(run(&raw, RADIUS, opts)));
+    }
+    assert!(!run(&data[..start + 3], RADIUS, &["--las-metres"])
+        .status
+        .success());
+}
 const PATCHES: &str = "examples/surface/queries.csv";
 const GROUND: &str = "examples/surface/ground.csv";
 
