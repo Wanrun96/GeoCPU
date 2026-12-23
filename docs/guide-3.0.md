@@ -4,7 +4,11 @@
 
 GeoCPU runs assembly programs on a Rust virtual machine. Its host tools can stream a filter over a cloud, query the spatial index or build a triangle mesh from roof samples and surveyed ground heights. A separate compiler targets a programmable SystemVerilog predicate core.
 
+[Examples with expected results](../examples/README.md) · [Research guide](literature/README.md) · [Citation](../CITATION.cff)
+
 ## Build and run
+
+The commands below document the author's experiments. Building or running GeoCPU requires [permission](../LICENSE).
 
 The examples use a Rust 1.100.0 release build. Run the following in the repository root. Cargo fetches the locked Rust dependencies once, including `laz` for decompression, `spade` for triangulation, `wide` for SIMD and `rayon` for parallel queries.
 
@@ -40,7 +44,7 @@ target/release/geocpu reconstruct survey.copc.laz target/block --las-metres --gr
 
 1. [GeoRAM](../src/memory.rs) indexes distinct XYZ addresses. At 1,024 or more keys, Rayon workers share read-only views of the cloud and ground indexes. Output order follows the sorted addresses. Set `RAYON_NUM_THREADS` to choose a thread count.
 2. The [adaptive estimator](../src/robust.rs) tries the least-squares fit, then a deterministic RANSAC fit constrained by the query. A consensus requires at least two thirds of the local points, at least five input neighbours and a supported query within tolerance. When the fit fails with 12 or more neighbours, the next attempt uses the nearest half rounded up. Failure falls back to the original residual. Use `surface` with `--robust` to inspect these local fits separately.
-3. [Roof selection](../src/roof.rs) requires height at least 2 m and slope at most 65°. For clouds with at least 2K addresses, the full K-point fit defines support points at RMS up to 35 mm and slope up to 45°. The K neighbours must be connected by 3D steps within the gap limit. Each candidate needs at least four support points within 10 m in 3D. At least one of the nearest 16 within that radius must define a plane within 1.5 m of the candidate. A small example with fewer than 2K addresses skips that support test and caps K at six.
+3. [Roof selection](../src/roof.rs) requires height at least 2 m and slope at most 65°. For clouds with at least twice as many distinct addresses as the requested neighbour count K, the full K-point fit defines support points at RMS up to 35 mm and slope up to 45°. The K neighbours must be connected by 3D steps within the gap limit. Each candidate needs at least four support points within 10 m in 3D. At least one of the nearest 16 within that radius must define a plane within 1.5 m of the candidate. A small example below that threshold skips that support test and caps K at six.
 4. The highest accepted return at each XY enters the Delaunay triangulation. Edges longer than the configured gap, degenerate triangles and triangles steeper than 65° exclude a triangle. At least two triangles must share an edge. Contours that meet at just one point get separate vertex indices.
 5. The largest projected triangles seed planar patches. Each patch grows across shared edges while vertices remain within tolerance of its seed plane. The estimator refits the patch. Where both patches have at least four vertices, the algorithm projects their shared edge onto the line of intersection. It skips parallel planes and projections farther than three tolerances from the edge. Opposing gradients distinguish ridges and valleys. The mesh retains measured roof vertices.
 6. [Building extrusion](../src/building.rs) adds a reversed ground triangle below each roof triangle and a wall panel on every boundary, including holes. Volume sums each projected triangle area times the mean of its three heights above ground.

@@ -1,20 +1,38 @@
-# GeoCPU 3.0 programmable spatial core
+# GeoCPU 3.0 · Programmable spatial filters in SystemVerilog
+
+[Project](../README.md) · [Rust compiler](../src/kernel.rs) · [Instruction set](../docs/isa.md) · [Verification](#verification-on-23-december-2026) · [License](../LICENSE)
 
 [geo_core.sv](geo_core.sv) loads up to 16 instructions, retains constants across input points and executes six opcodes using a 16-bit flag register file and one [geo_filter](geo_filter.sv). The Rust host handles coordinate frames, memory and surface fitting. Only the predicate program crosses this interface.
 
+## One millimetre at the boundary
+
+[clip.geo](../examples/clip.geo) accepts points inside a box and outside a closed 5 m sphere. Consider rows 1 and 2 of [points.csv](../examples/points.csv), counting from zero. The first is exactly 5 m from the origin. Raising it by 1 mm changes its squared distance from 25,000,000 to 25,000,001 mm².
+
+| Instruction after constant setup | (3000, 4000, 0) mm | (3000, 4000, 1) mm |
+| --- | ---: | ---: |
+| `GINSIDE F0 P0 B0` | 1 | 1 |
+| `GWITHIN F1 P0 P3 R0` | 1 | 0 |
+| `GNOT F1 F1` | 0 | 1 |
+| `GAND F2 F0 F1` | **0** | **1** |
+
+The core returns the last flag. The other supported Boolean operations are `GOR` and `GXOR`. The [standalone filter](#standalone-streaming-filter) handles one box or sphere test at a time. Its peak of one result per clock applies only to that pipeline. The programmable core executes one point's program before accepting the next point.
+
 ## Build and verify the core
+
+These steps document the author's experiments. See [permissions](../LICENSE) before building or running the code.
 
 Install Rust, Python 3 and Icarus Verilog. Add Yosys for synthesis and mapped simulation. From the project root run the following commands. The Python harness uses only the standard library.
 
 ```sh
 cargo fetch --locked
-cargo run --release --locked --offline -- compile examples/clip.geo > target/clip.hex
+cargo build --release --locked --offline
+target/release/geocpu compile examples/clip.geo > target/clip.hex
 python rtl/check.py
 python rtl/check.py --synth
 python rtl/check.py --gates
 ```
 
-The final command runs all three stages. It checks both modules, writes the synthesis log to `target/rtl/core-synth.log` and produces `target/rtl/core-mapped.v`. Use `XILINX_CELLS` to override the path to the simulation models.
+On Windows, the executable is `target/release/geocpu.exe`. The final command runs all three stages. It checks both modules, writes the synthesis log to `target/rtl/core-synth.log` and produces `target/rtl/core-mapped.v`. Use `XILINX_CELLS` to override the path to the simulation models.
 
 ### Programming interface
 

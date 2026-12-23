@@ -1,78 +1,58 @@
-# GeoCPU
+# GeoCPU 3.0
 
-[По-русски](README.ru.md) · [Instruction set](docs/isa.md) · [Benchmarks](docs/benchmark.md) · [All rights reserved](LICENSE)
+[По-русски](README.ru.md) · [Examples](examples/README.md) · [Instruction set](docs/isa.md) · [Benchmarks](docs/benchmark.md) · [Research](docs/literature/README.md) · [License](LICENSE)
 
-GeoCPU is an experimental **Rust virtual machine for 3D geometry**. A point can be both a value in a register and a **memory address**. For example, a program can use the coordinates of a survey station to look up a point on the roof directly above it.
+**GeoCPU is a Rust virtual machine for 3D geometry where a point can be a memory address.** Its 34 opcodes include nearest-neighbour searches, plane fitting and Boolean operations. The Rust host reconstructs buildings from LiDAR point clouds. A separate [SystemVerilog core](rtl/README.md) executes six spatial and Boolean operations.
 
-**GeoCPU 3.0** reconstructs roof surfaces and estimates building volumes from LiDAR. It can also compile a spatial filter into a program for the [SystemVerilog core](rtl/README.md). The [3.0 guide](docs/guide-3.0.md) covers the workflow and [validation results](docs/benchmark.md#geocpu-30-reconstruction).
+This is the **3.0 development branch**. [Compare versions](https://github.com/Wanrun96/GeoCPU/blob/main/docs/README.md) or read the [0.2 interpreter on `main`](https://github.com/Wanrun96/GeoCPU/tree/main).
 
-## Reconstruct the example building
+## From roof samples to a building
+
+![Ten synthetic roof samples define a gable with an 8 m by 3 m footprint, eaves at 8 m and ridge at 10 m. Its volume is 216 cubic metres.](docs/gable.svg)
+
+The [sample cloud](examples/surface/cloud.csv) contains ten roof points and six nearby ground points. [Four separate controls](examples/surface/ground.csv) set the ground height. The two roof planes meet along a 3 m ridge. The footprint is **24 m²** and the mean height is 9 m, giving **216 m³**. The [regression test](tests/roofs.rs) checks the ridge, footprint, volume and mesh edges.
+
+<details>
+<summary>Reconstruction command and output files</summary>
+
+This records the author's experiment. Running it requires [permission](LICENSE). Use the repository root on this branch with Rust and Cargo. The output directory must be new.
 
 ```sh
 cargo run --release --locked -- reconstruct examples/surface/cloud.csv target/gable-demo --ground examples/surface/ground.csv
 ```
 
-Open `target/gable-demo/index.html` to rotate the model and compare it with the original points. The two faces meet along a 3 m ridge. The footprint is 24 m² and the estimated volume is 216 m³. The same directory contains the OBJ and CSV measurements. Use a fresh directory for each run.
+The [output directory](docs/guide-3.0.md#output-files) contains an offline viewer in `index.html`, a mesh in `model.obj` and five CSV files. The [3.0 guide](docs/guide-3.0.md) covers build steps, coordinate units, parameters and model limits.
 
-## How steep is the roof?
+</details>
 
-The [roof example](examples/roof.geo) starts with three survey points. From `P0`, the roof drops 3 m over 6 m to the east. A point 8 m to the north sits at the same height as `P0`.
+## Where the computation happens
 
-![Roof plane through P0, P1 and P2. Its normal N0 gives a slope of 26.565051 degrees and a downhill direction of 90 degrees east.](docs/roof.svg)
-
-```asm
-POINT P0 1 0    0    20000
-POINT P1 1 6000 0    17000
-POINT P2 1 0    8000 20000
-
-GNORMAL N0 P0 P1 P2
-GSLOPE  A0 N0
-GASPECT A1 N0
-```
-
-The `1` selects a coordinate frame. The next three numbers are east, north and up in millimetres. `GNORMAL` finds a unit vector perpendicular to the roof. From that vector, `GSLOPE` measures the **26.565051°** incline and `GASPECT` gives the downhill direction, **90° clockwise from north**.
-
-## How can a point be an address?
-
-`P0` holds a station on the ground. `P1` holds a point on the roof directly above it. The program writes through `P0` and reads through a different register, `P2`.
-
-```asm
-POINT P0 1 2000 3000 0
-POINT P1 1 2000 3000 9000
-STORE P0 P1
-POINT P2 1 2000 3000 0
-LOAD  P3 P2
-GDIST D0 P0 P3
-```
-
-The frame and all three coordinates match, so `LOAD` retrieves the roof point. The distance in `D0` is **9 m**. When the exact address is unknown, `GNEAR` finds the nearest stored address in the same frame.
-
-The [assembler](src/program.rs) checks operand types. The [interpreter](src/cpu.rs) rejects calculations that mix coordinate frames. Both examples use local Cartesian coordinates. GeoCPU expects geographic coordinates to be projected into a metric frame first.
-
-## Local measurements in a LiDAR cloud
-
-The [point cloud tools](docs/point-clouds.md) read integer CSV, metric LAS 1.2–1.4, LAZ and local COPC files. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
-
-In the [two-slope example](examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
-
-| Query location | Downhill direction | Local classification |
+| Task | Entry point | What to look for |
 | --- | --- | --- |
-| West face | 270° west | `roof_candidate` |
-| East face | 90° east | `roof_candidate` |
-| Ridge | Undefined | `rough` |
-| Level ground | Undefined | `terrain_candidate` |
+| Address a point | [GeoRAM](src/memory.rs) · [Station example](examples/stations.geo) | `GNEAR` selects the closest key in the query frame. `LOAD` retrieves its value. |
+| Fit a surface | [GFIT](docs/isa.md#local-plane-fitting) · [GRFIT](docs/isa.md#boolean-operations-and-robust-fitting) | Compare a least-squares normal with one estimated from inliers. |
+| Process a cloud | [Point cloud guide](docs/point-clouds.md) · [Roof mesh](src/roof.rs) | Input formats include integer CSV, metric LAS 1.2–1.4, LAZ and local COPC. Convert coordinates to a common metric frame first. |
+| Compile a filter | [Source](examples/clip.geo) · [Compiler](src/kernel.rs) · [FPGA core](rtl/README.md) | Four instructions keep points inside a box and outside a closed sphere. Adding 1 mm in Z changes the decision. |
 
-These labels describe small patches. The [Illinois LiDAR evaluation](docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
+## What the tests establish
 
-## Further reading
+The [Illinois study](docs/benchmark.md#geocpu-30-reconstruction) used nine USGS point cloud samples from one survey. Three were held out for the final test. Of 16,013 roof candidates in that test, **15,644** had the LAS building label. The same test contained **23,890** labelled building points.
 
-- [GeoCPU 0.2 guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/guide-0.2.md) covers typed registers, instruction traces and comparisons with direct Rust calls.
-- [GeoCPU 2.3 guide](docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
-- [FPGA verification](rtl/README.md) compares the programmable core and the standalone filter with Rust in RTL and mapped simulation. Physical board tests are pending.
-- The [research guide](docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](docs/literature/geocpu.bib) lists all 26 references.
+| Measure | Result | Interpretation |
+| --- | ---: | --- |
+| Precision | **97.70%** | Fraction of candidates with the building label |
+| Recall | **65.48%** | Fraction of labelled building points recovered |
 
-## License
+The detector targets roofs. Class 6 can include walls. One sample accounts for 7,982 of the 8,246 misses. The [OBJ check](examples/verify_buildings.py) compares two volume calculations on the same models. Independent reference volumes and building boundaries are still needed.
 
-© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96). **[All rights reserved](LICENSE).**
+The [hardware tests](rtl/README.md#verification-on-23-december-2026) matched 691 decisions across 11 programs in RTL and mapped simulation. Clock frequency, throughput and power on a physical board remain unmeasured.
 
-You may read the source and documentation on GitHub. Beyond the rights granted by GitHub's terms and applicable law, running, copying, modifying or redistributing the project requires prior written permission from the author.
+[Research guide](docs/literature/README.md) · [32 references in BibTeX](docs/literature/geocpu.bib) · [Cite GeoCPU 3.0](CITATION.cff)
+
+## Author and permissions
+
+© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96) · [All rights reserved](LICENSE)
+
+You may read the source, examples and documentation on GitHub. Building, running, copying, modifying, redistributing or incorporating GeoCPU into another project requires prior written permission. Rights under applicable law and the [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content), including forks on GitHub, remain in effect.
+
+[Request permission](https://github.com/Wanrun96/GeoCPU/issues/new?title=GeoCPU%20permission%20request) with the version and intended use. Issues are public, so leave out confidential details.

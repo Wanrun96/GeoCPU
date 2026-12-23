@@ -1,14 +1,23 @@
-# GeoCPU research guide
+# GeoCPU 3.0 research guide
 
-[Project](../../README.md) · [Instruction set](../isa.md) · [Benchmarks](../benchmark.md) · [26 references in BibTeX](geocpu.bib)
+[Project](../../README.md) · [Instruction set](../isa.md) · [Benchmarks](../benchmark.md) · [32 references in BibTeX](geocpu.bib) · [Cite GeoCPU](../../CITATION.cff)
 
-**How can we speed up queries after a write while keeping every new point visible?** Start with section III of [ikd-Tree](https://arxiv.org/abs/2102.10808) and figure 2 of [BDL-tree](https://arxiv.org/abs/2112.06188). The papers describe two ways to update a spatial index. GeoCPU includes a [reproducible experiment](../../examples/updates.rs) for comparing them.
+**Which part of a building reconstruction did we actually verify?** The [Illinois holdout](../benchmark.md#geocpu-30-reconstruction) tests the selection of individual points. The [OBJ check](../../examples/verify_buildings.py) tests the mesh. [Section 6](#6-from-a-roof-patch-to-a-building) shows how to assess the two results separately.
 
-The baseline is [`77f0db4`](https://github.com/Wanrun96/GeoCPU/tree/77f0db47869959b6221ab5bd1bb53e0fba4ccd7f) on the `feat/geocpu-2.0` branch. The first section also covers the [GeoCPU 2.1 results](../benchmark.md#nearest-address-queries-after-writes).
+| Topic | What to inspect |
+| --- | --- |
+| [GeoRAM](#1-what-does-it-cost-to-add-a-point-to-georam) | Search latency immediately after a write and the cost of merging trees |
+| [Types and hardware](#2-geometric-types-and-hardware-instructions) | Coordinate frames, integer precision and programmable filters |
+| [Batch processing](#3-when-does-packing-coordinates-pay-off) | Time spent packing XYZ compared with time spent computing |
+| [LiDAR formats](#4-checking-lidar-input) | Scale, offsets, classifications and half-millimetre rounding |
+| [Surface normals](#5-from-three-points-to-a-roof-slope) | Neighbourhood size and sensitivity to noise |
+| [Building geometry](#6-from-a-roof-patch-to-a-building) | Roof planes, shell validity and independent measurements |
 
-**Finding the papers.** If this directory contains a local `pdf` folder, open `pdf/index.html` in a browser to search by author, GeoCPU instruction or DOI. Git excludes the local catalogue and PDFs. In a fresh clone, use the [bibliography](geocpu.bib). The `doi` field identifies the publication and the `url` field points to a copy of the text or the source page. Each citation key matches the local PDF filename without the extension. Preprints may differ in layout and page numbering.
+Use the [BibTeX file](geocpu.bib) to look up authors, DOIs and source links. PDFs and local catalogues stay outside the repository. Papers describe related methods. The linked GeoCPU measurements come from this project's own tests.
 
 ## 1. What does it cost to add a point to GeoRAM?
+
+Start with section III of [ikd-Tree](https://arxiv.org/abs/2102.10808) and figure 2 of [BDL-tree](https://arxiv.org/abs/2112.06188). Compare the update strategies with the [GeoCPU experiment](../../examples/updates.rs), which measures the 2.0 and 2.1 implementations. The baseline is [the 2.0 snapshot at `77f0db4`](https://github.com/Wanrun96/GeoCPU/tree/77f0db47869959b6221ab5bd1bb53e0fba4ccd7f).
 
 In GeoCPU 2.0, each frame stored its values in a `BTreeMap`. The `LOAD` instruction looked up an exact address. For up to 16 keys, `GNEAR` scanned the keys directly. For larger sets, it built a k-d tree. Overwriting a value preserved the tree. Inserting a new address forced the next query to rebuild the entire tree.
 
@@ -53,14 +62,15 @@ A position tagged with a coordinate frame can serve as both an operand and a mem
 | Paper | Ideas to test |
 | --- | --- |
 | [Geisler et al. · Gator (2020)](https://doi.org/10.1145/3428241), § 3–4 | A type records the object kind, reference frame and representation. Try detecting incompatible frames in constants at assembly time while keeping run-time checks for input data. |
-| [Han et al. · PointISA (MICRO 2025)](https://doi.org/10.1145/3725843.3756122) | The [abstract](https://eurekamag.com/research/100/189/100189630.php) describes instructions for Euclidean distance and sorting. Before comparing them with `GDIST`, fix the number of points and centres, the bit width and the required outputs. This entry draws only on the abstract and bibliographic record. |
+| [Han et al. · PointISA (MICRO 2025)](https://doi.org/10.1145/3725843.3756122) | The [MICRO program](https://www.microarch.org/micro58/program/) lists PointISA as an instruction set extension for point cloud analytics. For a meaningful comparison with GeoCPU, fix the task, numeric precision, input size and required outputs first. |
 | [Becker et al. · K-D Bonsai (ISCA 2023)](https://arxiv.org/abs/2302.00361) | The design detects precision loss during compression and recomputes affected results. GeoCPU's local `i32` offsets are exact when they fit in the block. For new formats, measure how often computation falls back to full precision and count errors at the sphere boundary. |
 | [Becker et al. · Caravan (ISCA 2025)](https://doi.org/10.1145/3695053.3731075), § 3 | Nearby queries often follow similar branches. On a fixed frame, compare spatially grouped queries with a random permutation. Include the time to group the queries and restore the original result order. |
 | [Heinzle et al. · A Hardware Processing Unit for Point Sets (2008)](https://doi.org/10.2312/EGGH/EGGH08/021-031) | The authors separate neighbour search from local processing on an FPGA. The [GeoCPU filter](../../rtl/README.md) implements `GWITHIN` and `GINSIDE`. On hardware, measure transfer time, stalls and accepted results per second separately. |
+| [Müller, Teubner, Alonso · Glacier (2010)](https://doi.org/10.1145/1807167.1807307) | Glacier compiles streaming queries into hardware circuits. GeoCPU's [compiler](../../src/kernel.rs) emits up to 16 configuration words for a fixed [spatial core](../../rtl/geo_core.sv). Compare setup time and the cost per accepted point across different stream lengths. |
 
 ## 3. When does packing coordinates pay off?
 
-[BatchPlan](../../src/batch.rs) moves constant setup outside the loop and runs one operation over the X, Y and Z columns. In the [ten-million-point experiment](../benchmark.md#ten-million-distances-to-a-fixed-point), packing the data cost more than a single direct pass over the records. For repeated queries, the number of times a block can be reused matters.
+[BatchPlan](../../src/batch.rs) handles one operation on X, Y and Z columns. The [3.0 kernel](../../src/kernel.rs) can combine several predicates and Boolean operations. Both resolve constant inputs before processing points. In the [ten-million-point experiment](../benchmark.md#ten-million-distances-to-a-fixed-point), packing the data cost more than a single direct pass over the records. For repeated queries, the number of times a block can be reused matters.
 
 | Paper | Experiment |
 | --- | --- |
@@ -76,7 +86,7 @@ The [reader](../../src/input.rs) accepts LAS 1.2–1.4, LAZ and local COPC files
 | [ASPRS · LAS 1.4 R16 (2025)](https://github.com/ASPRSorg/LAS/releases/tag/1.4.R16) | Check point counts, scale, offset and classification against the header and record tables. Formats 0–5 use five bits for the class code. Formats 6–10 use a separate byte. Verify that filtering preserves source row numbers. |
 | [ASPRS · LAS 1.5 R00 (2025)](https://github.com/ASPRSorg/LAS/releases/tag/1.5.R00) | Before adding support, review the new header, the removal of formats 0–5 and the WKT description of the coordinate system. The current reader should explicitly reject version 1.5. |
 | [Isenburg · LASzip (2013)](https://doi.org/10.14358/PERS.79.2.209) | Test lossless LAZ decoding by comparing raw integer XYZ values and classes before conversion to millimetres. Then compare the final mask. |
-| [Bell, Butler, Manning · COPC 1.0 (2021)](https://copc.io/) | The octree hierarchy supports selective reads of LAZ data. Exact searches must consider both data-bearing internal nodes and leaves. Decide how to retain record numbers when reading in spatial order. |
+| [Bell, Butler, Manning · COPC 1.0 (2021)](https://copc.io/) | The octree hierarchy supports selective reads of LAZ data. Exact searches must consider both data-bearing internal nodes and leaves. Compare the original record numbers with [the compressed input check](../../examples/verify_compression.py) after cropping. |
 | [Schütz, Ohrhallinger, Wimmer · Fast Out-of-Core Octree Generation (2020)](https://doi.org/10.1111/cgf.14134) | Split large point clouds into chunks that fit in memory. Keep every point when validating exact queries because downsampling for display changes the results. |
 | [Butler et al. · PDAL (2021)](https://doi.org/10.1016/j.cageo.2020.104680) | Use [filters.crop](https://pdal.org/en/stable/stages/filters.crop.html) as an independent check for a 3D box. Compare the selected points, including duplicate counts, then measure the entire path from file to result. |
 | [PROJ · Geocentric to Topocentric Conversion](https://proj.org/en/stable/operations/conversions/topocentric.html) | For geographic input, set a local origin and convert through geocentric coordinates to east, north and up. Use control points to check axis directions. |
@@ -97,5 +107,22 @@ In [roof.geo](../../examples/roof.geo), three points define a plane with a slope
 | [Shewchuk · Robust Geometric Predicates (1997)](https://www.cs.cmu.edu/~quake/robust.html) | Test the correctness of a geometric predicate's sign separately from the estimate's sensitivity to noise. Moving one of three nearly collinear points by a millimetre can change the normal's direction substantially. |
 | [Fischler, Bolles · RANSAC (1981)](https://doi.org/10.1145/358669.358692) | Fit candidate planes to triples of points, skip degenerate triples and count the points within tolerance. Refit the plane to the inliers. |
 | [Huang et al. · City3D (2022)](https://doi.org/10.3390/rs14092254) | For a building with several roof faces, evaluate point segmentation and the geometry of each face separately. The LAS building class includes both walls and roofs. |
+| [Schnabel, Wahl, Klein · Efficient RANSAC (2007)](https://doi.org/10.1111/j.1467-8659.2007.01016.x) | The paper detects multiple primitive types in a point cloud. GeoCPU's [local estimator](../../src/robust.rs) targets a plane. Vary the fraction of wall and roof points near a ridge, then compare the retained inliers and normal. |
 
 The [test cloud](../../examples/surface/cloud.csv) contains two planes sharing a ridge and a separate patch of ground. Add controlled noise, outliers and wall points. Measure slope error, the fraction of correctly assigned points and the shortest angular distance between azimuths. For 359° and 1°, that distance is 2°. Test horizontal and vertical planes separately because [`GASPECT`](../isa.md#geometry-and-precision) is undefined for both.
+
+## 6. From a roof patch to a building
+
+A point can pass a local plane test and still belong to a tree or a neighbouring building. The 3.0 [reconstruction procedure](../guide-3.0.md#how-the-reconstruction-works) adds a support test on larger clouds, triangulates the highest accepted sample at each XY and extrudes the roof to the estimated ground.
+
+| Question | Reference | What GeoCPU checks |
+| --- | --- | --- |
+| Did the detector select building returns? | [USGS 3DEP LiDAR Point Clouds](https://registry.opendata.aws/usgs-lidar/) | The [Illinois evaluation](../benchmark.md#geocpu-30-reconstruction) compares distinct XYZ candidates with LAS class 6 **before** triangulation. Labels identify buildings, including walls. Ground controls come from the same survey. |
+| Do the roof planes meet correctly? | [Nan and Wonka · PolyFit (2017)](https://doi.org/10.1109/ICCV.2017.258) | PolyFit selects faces from intersecting planes. The [GeoCPU mesh](../../src/roof.rs) retains measured roof vertices and computes seams between patches. The [gable test](../../tests/roofs.rs) checks the position and length of one ridge. |
+| Is the exported shell valid? | [Ledoux · val3dity (2018)](https://doi.org/10.1186/s40965-018-0043-x) | The [OBJ check](../../examples/verify_buildings.py) pairs each edge with its reverse and compares a signed tetrahedron volume sum with the [prism calculation](../../src/building.rs). Self-intersections and other geometric validity conditions need separate tests. |
+
+### A result you can check by hand
+
+The [synthetic cloud](../../examples/surface/cloud.csv) has two rows of roof points 3 m apart. Across either row, heights in metres are 8, 9, 10, 9 and 8 at 2 m intervals. The cross-section encloses an 8 × 8 m rectangle plus a triangle with base 8 m and height 2 m. The cross-sectional area is 72 m². Multiplying by the 3 m ridge length gives **216 m³**.
+
+For a real survey, match components to independently measured footprints before comparing volumes. Report merged and split buildings separately. The [current holdout](../benchmark.md#geocpu-30-reconstruction) has no independent reference volumes.
