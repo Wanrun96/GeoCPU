@@ -23,6 +23,11 @@ NODES = {
     "11-1524-707-1023": "d55a4398a630855d4208da0be7dac257bb2800c328b786af15933d52a99e63f6",
 }
 K = 16
+HOLDOUT = {
+    "10-764-370-511": "a3dbfca4ac2d69d99a409f10606da44d0d59d386467fa08d7fc72a81779745e2",
+    "11-1511-746-1023": "8e0ca83c2209a08ddffe88e10f0de7a70fdb81e779485dca304f59d493a68493",
+    "11-1524-706-1023": "897121772dfcd02b33ee14b5df466240187606a0a3ef1b418824b173f12d4a28",
+}
 HEADER = "x_mm,y_mm,z_mm"
 
 
@@ -35,7 +40,7 @@ def load(node, directory, download):
             data = response.read()
     else:
         raise FileNotFoundError(f"{path} missing. Pass --download to cache the samples.")
-    if hashlib.sha256(data).hexdigest() != NODES[node]:
+    if hashlib.sha256(data).hexdigest() != (NODES | HOLDOUT)[node]:
         raise ValueError(f"{node} does not match the reference SHA-256")
     if not path.exists():
         directory.mkdir(parents=True, exist_ok=True)
@@ -143,10 +148,10 @@ def verify(binary, work, keys, labels, controls):
     return predictions
 
 
-def write_viewer(folder):
+def write_viewer(folder, nodes):
     """Bundle the three previously computed predictions for offline inspection."""
     tiles = []
-    for node in NODES:
+    for node in nodes:
         work = folder / node
         xyz = np.loadtxt(work / "points.csv", delimiter=",", skiprows=1, dtype=np.int64)
         codes = np.loadtxt(work / "reference.csv", skiprows=1, dtype=int)
@@ -166,15 +171,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--directory", type=Path, default=Path("target/surfaces"))
+    parser.add_argument("--holdout", action="store_true", help="use three adjacent evaluation nodes")
     parser.add_argument("--download", action="store_true", help="cache missing LAZ files")
     parser.add_argument("--output", type=Path, help="keep inputs and predictions in a new directory")
     args = parser.parse_args()
     all_labels, all_predictions = [], []
+    nodes = HOLDOUT if args.holdout else NODES
     with tempfile.TemporaryDirectory() as tmp:
         folder = args.output or Path(tmp)
         if args.output:
             folder.mkdir(parents=True, exist_ok=False)
-        for node in NODES:
+        for node in nodes:
             keys, labels, controls = load(node, args.directory, args.download)
             work = folder / node
             work.mkdir()
@@ -184,7 +191,7 @@ def main():
     print(f"Total queries: {len(all_labels)}")
     report(all_labels, all_predictions)
     if args.output:
-        write_viewer(args.output)
+        write_viewer(args.output, nodes)
 
 
 if __name__ == "__main__":

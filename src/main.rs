@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod input;
+mod report;
 
 use geocpu::{BatchPlan, Cpu, GeoAlu, GeoRam, GroundModel, Point, PointBlock, Program, Radius};
 use std::ffi::OsString;
@@ -16,6 +17,8 @@ const HELP: &str = concat!(
   geocpu batch PROGRAM.geo POINTS.las --las-metres [--class N] [--summary]
   geocpu knn POINTS.csv QUERIES.csv K
   geocpu knn POINTS.las QUERIES.csv K --las-metres [--class N]
+  geocpu reconstruct POINTS OUTPUT_DIR --ground GROUND.csv [--k N] [--gap-mm N]
+                     [--rms-mm N] [--las-metres] [--class N]
   geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N] [--robust]
   geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N]
 
@@ -154,6 +157,7 @@ enum Mode {
     Batch,
     Knn,
     Surface,
+    Reconstruct,
 }
 
 struct Options {
@@ -163,6 +167,8 @@ struct Options {
     ground: Option<OsString>,
     tolerance: Radius,
     robust: bool,
+    k: usize,
+    gap: Radius,
 }
 
 impl Options {
@@ -170,15 +176,36 @@ impl Options {
         let (mut las, mut summary, mut class) = (false, false, None);
         let (mut ground, mut tolerance) = (None, None);
         let mut robust = false;
+        let (mut k, mut gap) = (None, None);
         let mut iter = flags.iter();
         while let Some(flag) = iter.next() {
             match flag.to_str() {
                 Some("--summary") if mode == Mode::Batch => summary = true,
                 Some("--robust") if mode == Mode::Surface && !robust => robust = true,
-                Some("--ground") if mode == Mode::Surface && ground.is_none() => {
+                Some("--k") if mode == Mode::Reconstruct && k.is_none() => {
+                    k = Some(
+                        iter.next()
+                            .and_then(|v| v.to_str()?.parse().ok())
+                            .filter(|v| (3..=255).contains(v))
+                            .ok_or("expected --k in 3..255")?,
+                    );
+                }
+                Some("--gap-mm") if mode == Mode::Reconstruct && gap.is_none() => {
+                    gap = Some(
+                        iter.next()
+                            .and_then(|v| v.to_str()?.parse().ok())
+                            .filter(|v| *v > 0)
+                            .ok_or("expected positive --gap-mm")?,
+                    );
+                }
+                Some("--ground")
+                    if matches!(mode, Mode::Surface | Mode::Reconstruct) && ground.is_none() =>
+                {
                     ground = Some(iter.next().ok_or("expected --ground GROUND.csv")?.clone());
                 }
-                Some("--rms-mm") if mode == Mode::Surface && tolerance.is_none() => {
+                Some("--rms-mm")
+                    if matches!(mode, Mode::Surface | Mode::Reconstruct) && tolerance.is_none() =>
+                {
                     tolerance = Some(
                         iter.next()
                             .and_then(|v| v.to_str())
@@ -208,6 +235,8 @@ impl Options {
             ground,
             tolerance: Radius(tolerance.unwrap_or(100)),
             robust,
+            k: k.unwrap_or(16),
+            gap: Radius(gap.unwrap_or(4000)),
         })
     }
 
@@ -388,7 +417,43 @@ fn main() -> Result<(), String> {
             };
             return spatial_query(mode, path.as_ref(), queries.as_ref(), k, flags);
         }
-        [path] if path != "batch" && path != "knn" && path != "surface" => program(path.as_ref())?,
+        [command, path, output, flags @ ..] if command == "reconstruct" => {
+            let opts = Options::parse(flags, Mode::Reconstruct)?;
+            let mut ground = read_ground(Path::new(
+                opts.ground
+                    .as_ref()
+                    .ok_or("reconstruct requires --ground GROUND.csv")?,
+            ))?;
+            let mut points = Vec::new();
+            opts.read(open_input(path.as_ref())?, |_, mm| {
+                points.push(Point { frame: 1, mm });
+                Ok(())
+            })
+            .map_err(|e| format!("{}: {e}", Path::new(path).display()))?;
+            let survey = geocpu::Survey::reconstruct(
+                &points,
+                &mut ground,
+                geocpu::RoofOptions {
+                    k: opts.k,
+                    tolerance: opts.tolerance,
+                    gap: opts.gap,
+                },
+            )?;
+            report::write(output.as_ref(), &survey, &points)
+                .map_err(|e| format!("{}: {e}", Path::new(output).display()))?;
+            return output_status(writeln!(
+                io::stdout().lock(),
+                "points={} candidates={} components={}",
+                points.len(),
+                survey.candidates.len(),
+                survey.roofs.len()
+            ));
+        }
+        [path]
+            if path != "batch" && path != "knn" && path != "surface" && path != "reconstruct" =>
+        {
+            program(path.as_ref())?
+        }
         _ => return Err(HELP.into()),
     };
     let mut output = io::stdout().lock();

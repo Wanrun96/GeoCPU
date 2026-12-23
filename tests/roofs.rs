@@ -32,6 +32,23 @@ fn separates_gable_and_finds_intersection() {
     assert_eq!(r.triangles.len(), 8);
     assert_eq!(r.planes.len(), 2);
     assert_eq!(r.seams.len(), 1);
+    let b = r.building(p(0, 0, 0)).unwrap();
+    assert_eq!(b.footprint_m2, 24.);
+    assert_eq!(b.volume_m3, 216.);
+    assert_eq!(b.walls.len(), 10);
+    let mut edges = std::collections::BTreeSet::new();
+    for face in b
+        .roof
+        .iter()
+        .chain(&b.base)
+        .map(|t| t.as_slice())
+        .chain(b.walls.iter().map(|w| w.as_slice()))
+    {
+        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+            assert!(edges.insert((a, b)));
+        }
+    }
+    assert!(edges.iter().all(|&(i, j)| edges.contains(&(j, i))));
     assert_eq!(r.seams[0].kind, SeamKind::Ridge);
     let origin = r.vertices[0].point.mm;
     for [x, _, z] in r.seams[0].ends {

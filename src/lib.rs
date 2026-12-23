@@ -17,6 +17,7 @@
 
 mod alu;
 mod batch;
+mod building;
 mod cpu;
 mod ground;
 mod memory;
@@ -27,6 +28,7 @@ mod surface;
 
 pub use alu::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Radius, Vector};
 pub use batch::{BatchOutput, BatchPlan, PointBlock};
+pub use building::Building;
 pub use cpu::Cpu;
 pub use ground::{GroundModel, SurfaceClass};
 pub use memory::GeoRam;

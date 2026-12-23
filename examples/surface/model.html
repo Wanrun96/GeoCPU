@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GeoCPU · Reconstruction</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e8f4f4;background:#091622;font:14px/1.45 system-ui,sans-serif}
+header,footer,.row,nav{display:flex;align-items:center;gap:12px}
+header{height:66px;padding:0 24px;border-bottom:1px solid #264052;background:#101f2d}
+header svg{width:32px;color:#5ee4c3}
+b{font-size:20px;letter-spacing:-.7px}header span{border-left:1px solid #365364;padding-left:17px}
+small,.kicker,footer,header span{color:#9db6c7}
+.kicker,footer,.tag{font:11px/1.5 ui-monospace,Consolas,monospace;text-transform:uppercase;letter-spacing:1.3px}
+.tag{color:#67e7c9;margin-left:auto}
+main{display:grid;grid-template-columns: minmax(0,1fr) 292px;height:calc(100dvh - 66px)}
+section{position:relative;min-height:0;background:radial-gradient(ellipse at center,#1d3748,#081521 90%)}
+canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+canvas:active{cursor:grabbing}
+aside{background:#101f2d;border-left:1px solid #294052;padding:25px;overflow:auto}
+h1{font-size:23px;margin:6px 0 20px;letter-spacing:-.6px}
+button,select{font:inherit;color:inherit;background:#182e40;border:1px solid #385366;border-radius:6px;cursor:pointer;padding:9px 12px}
+button:hover,select:hover{border-color:#5bd8be}button[aria-pressed=true]{color:#10262d;background:#72e6c6;border-color:transparent;font-weight:600}
+nav{position:absolute;top:20px;left:20px;gap:4px;padding:4px;border-radius:10px;background:#0a1a28ea}
+nav button{background:transparent;border-color:transparent;font-size:13px}
+select{margin-top:7px;width:100%;max-width:100%}
+dl{margin:21px 0;border-top:1px solid #2c4354}dl div{border-bottom:1px solid #2c4354;padding:13px 0}
+dt{color:#a7bfce;font-size:13px}dd{margin:1px 0 0;font-size:21px;font-weight:550;font-variant-numeric:tabular-nums}
+input{accent-color:#70e3c4}input[type=range]{width:100%;margin:12px 0 20px}
+footer{position:absolute;bottom:15px;left:20px;right:20px;justify-content:space-between;pointer-events:none}
+#bar{border:1px solid #8eacbb;border-top:0;text-align:center;letter-spacing:0;font-size:12px}
+.row{flex-wrap:wrap;margin:12px 0}#note{display:block;margin:18px 0;overflow-wrap:anywhere}
+#north{position:absolute;right:18px;top:18px;width:44px}
+#key{display:inline-block;width:15px;height:3px;background:#ffb75a;vertical-align:middle}
+@media(max-width:760px){header{height:54px;padding:0 14px}header span{font-size:12px;padding-left:10px}
+main{display:block;height:auto}section{height:55dvh;min-height:340px}nav{top:12px;left:10px}nav button{padding:7px 10px}
+aside{padding:18px;border-left:none}dl{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;margin:14px 0}dd{font-size:18px}h1{font-size:20px;margin:0 0 12px}#north{right:10px;top:12px;width:36px}footer{font-size:10px;left:12px;right:12px}}
+</style></head>
+<body>
+<header><svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 9 15 2 28 9 15 16Z M2 9V21L15 28 28 21V9 M15 16V28 M2 15 15 22 28 15"/></svg><b>GeoCPU</b><span>3D reconstruction</span><div class="tag">LiDAR</div></header>
+<main><section>
+<canvas id="scene" tabindex="0" aria-label="3D survey. Drag or use arrow keys to orbit. Zoom with wheel or plus and minus."></canvas>
+<nav><button data-view="0" aria-pressed="true">Model</button><button data-view="1">Points</button><button data-view="2">Overlay</button></nav>
+<svg id="north" viewBox="0 0 50 50"><circle cx="25" cy="25" r="24" fill="#10232f" stroke="#385366"/><text x="25" y="13" fill="#cde3ed" font-size="10" text-anchor="middle">N</text><path d="M25 15 18 36 25 31 32 36Z" fill="#78e6cc"/></svg>
+<footer><span id="bar"></span><span>Drag to orbit · scroll to zoom</span></footer>
+</section>
+<aside>
+<div class="kicker">Survey inspector</div><h1>Building geometry</h1>
+<label for="item">Component</label><select id="item"><option value="0">Full survey</option></select>
+<dl><div><dt>Projected area</dt><dd id="area"></dd></div><div><dt>Estimated volume</dt><dd id="vol"></dd></div>
+<div><dt>Roof patches</dt><dd id="faces"></dd></div><div><dt>Input points</dt><dd id="records"></dd></div></dl>
+<label><input id="seams" type="checkbox" checked> <span id="key"></span> Plane intersections</label>
+<div class="row"><button id="reset">Reset</button><button id="top">Top view</button></div>
+<label for="zoom">Zoom</label><input id="zoom" type="range" min="-1" max="4" step=".05" value="0">
+<small>Wall positions follow the roof outline. Volumes depend on ground controls. A component may cover only part of a building.</small>
+<small id="note"></small>
+</aside></main>
+<script>
+'use strict';
+/*SURVEY*/
+const $=s=>document.getElementById(s), cv=$('scene'),ctx=cv.getContext('2d');
+const fmt=x=>x.toLocaleString('en-US',{maximumFractionDigits:1});
+let mode=buildings.length?0:1, yaw=-.56, tilt=.68, center,span,active,primitives,queued=false;
+for(const b of [...buildings].sort((a,b)=>b.area-a.area)){
+  $('item').add(new Option('No. '+b.id+'   ·   '+fmt(b.area)+' m²',b.id));
+}
+$('records').textContent=fmt(count);
+$('note').textContent='Origin in mm  '+origin.join(' / ')+(cloud.length<count?' · Showing '+fmt(cloud.length)+' points':'')+(!buildings.length?' · No connected roof found':'');
+function refresh(){
+  active=buildings.filter(b=>!+$('item').value || b.id===+$('item').value);
+  for(const [id,key,unit] of [['area','area',' m²'],['vol','vol',' m³'],['faces','patches','']])
+    $(id).textContent=fmt(active.reduce((sum,b)=>sum+b[key],0))+unit;
+  let lo=[Infinity,Infinity,Infinity], hi=lo.map(x=>-x);
+  function range(p){for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],p[i]);hi[i]=Math.max(hi[i],p[i])}}
+  for(const b of active)b.v.forEach(range);
+  if(!active.length || (!+$('item').value && mode!==0))cloud.forEach(range);
+  center=lo.map((x,i)=>(x+hi[i])/2);
+  span=Math.max(.1,Math.hypot(...lo.map((x,i)=>hi[i]-x)));
+  primitives=[];
+  if(mode!==1)for(const b of active){
+    for(const faces of [b.t,b.w])for(const face of faces){
+      const pts=face.map(i=>b.v[i]), [a,d,e]=pts;
+      const [x,y,z]=d.map((v,i)=>v-a[i]),[u,v,w]=e.map((v,i)=>v-a[i]);
+      const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u;
+      const light=(.3*nx-.55*ny+.77*nz)/Math.hypot(nx,ny,nz);
+      primitives.push([pts,face.length===3?'hsl(165 54% '+(43+light*25)+'%)':'hsl(205 32% '+(43+light*26)+'%)']);
+    }
+    if($('seams').checked)for(const [a,d] of b.lines)primitives.push([[a,d],'#ffb75a']);
+  }
+  if(mode!==0)for(const p of cloud){
+    if(+$('item').value && p.some((x,i)=>x<lo[i]-span*.06 || x>hi[i]+span*.06))continue;
+    primitives.push([[p],mode===2?'#fff5cd':'hsl('+(206-154*(p[2]-lo[2])/Math.max(.001,hi[2]-lo[2]))+' 76% 65%)']);
+  }
+  for(const btn of document.querySelectorAll('nav button'))btn.setAttribute('aria-pressed',+btn.dataset.view===mode);
+  draw();
+}
+function draw(){
+  if(queued)return;
+  queued=true;
+  requestAnimationFrame(()=>{
+    queued=false;
+    const W=cv.clientWidth,H=cv.clientHeight,dpr=Math.min(devicePixelRatio,2);
+    if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+    ctx.setTransform(dpr,0,0,dpr,W*dpr/2,H*dpr/2);
+    ctx.clearRect(-W/2,-H/2,W,H);
+    const scale=.94*Math.min(W,H)/span*2**+$('zoom').value;
+    const C=Math.cos(yaw),S=Math.sin(yaw),c=Math.cos(tilt),s=Math.sin(tilt);
+    function project([x,y,z]){
+      x-=center[0];y-=center[1];z-=center[2];
+      const q=S*x+C*y;
+      return [(C*x-S*y)*scale,-(q*s+z*c)*scale,z*s-q*c]
+    }
+    const size=10**Math.floor(Math.log10(110/scale));
+    const mark=size*(size*scale<20?5:size*scale<50?2:1);
+    $('bar').style.width=mark*scale+'px';$('bar').textContent=Number(mark.toPrecision(3))+' m';
+    $('north').style.transform='rotate('+(-yaw)+'rad)';
+    const list=primitives.map(([pts,color])=>{
+      const a=pts.map(project),n=a.length;
+      return [a,color,a.reduce((sum,p)=>sum+p[2],0)/n+(n<3?.004*span:0)]
+    });
+    if(mode!==1)list.sort((a,b)=>a[2]-b[2]);
+    for(const [a,color] of list){
+      if(a.length===1){const [x,y]=a[0];ctx.fillStyle=color;ctx.fillRect(x-1,y-1,2,2);continue}
+      ctx.beginPath();ctx.moveTo(a[0][0],a[0][1]);
+      for(let j=1;j<a.length;j++)ctx.lineTo(a[j][0],a[j][1]);
+      ctx.strokeStyle=color;ctx.lineWidth=a.length===2?2:.65;
+      if(a.length>2){ctx.closePath();ctx.fillStyle=color;ctx.fill()}
+      ctx.stroke();
+    }
+  })
+}
+let drag;
+cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};
+function orbit(a,b){yaw+=a;tilt=Math.min(Math.PI/2,Math.max(.04,tilt+b));draw()}
+cv.onpointermove=e=>{if(drag){orbit((e.clientX-drag[0])*.009,(e.clientY-drag[1])*.007);drag=[e.clientX,e.clientY]}};
+cv.onlostpointercapture=()=>drag=null;
+function zoom(v){$('zoom').value=+$('zoom').value+v;draw()}
+cv.onwheel=e=>{e.preventDefault();zoom(-.16*Math.sign(e.deltaY))};
+cv.onkeydown=e=>{
+  const delta={ArrowLeft:[-.12,0],ArrowRight:[.12,0],ArrowUp:[0,.12],ArrowDown:[0,-.12]}[e.key];
+  if(delta){e.preventDefault();orbit(...delta)}
+  if(e.key==='+'||e.key==='=')zoom(.2);if(e.key==='-')zoom(-.2);
+};
+$('top').onclick=()=>{yaw=0;tilt=Math.PI/2;draw()};
+$('reset').onclick=()=>{yaw=-.56;tilt=.68;$('zoom').value=0;draw()};
+$('zoom').oninput=draw;
+$('item').onchange=()=>{$('zoom').value=0;refresh()};
+$('seams').onchange=refresh;
+for(const btn of document.querySelectorAll('nav button'))btn.onclick=()=>{mode=+btn.dataset.view;refresh()};
+new ResizeObserver(draw).observe(cv);
+refresh();
+</script></body></html>

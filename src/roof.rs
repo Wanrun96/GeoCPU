@@ -218,9 +218,49 @@ fn triangulate(samples: Vec<RoofSample>, opts: RoofOptions) -> Res<Vec<Roof>> {
         if triangles.len() < 2 {
             continue;
         }
+        split_fans(&mut vertices, &mut triangles);
         roofs.push(segment(vertices, triangles, opts.tolerance)?);
     }
     Ok(roofs)
+}
+
+// Filtering the triangulation can leave separate boundary loops touching
+// at one sample. Give each incident fan its own vertex before extrusion.
+fn split_fans(vertices: &mut Vec<RoofSample>, triangles: &mut [Triangle]) {
+    let graph = neighbours(triangles);
+    let mut fans = vec![Vec::new(); vertices.len()];
+    for (i, t) in triangles.iter().enumerate() {
+        for &v in t {
+            fans[v].push(i);
+        }
+    }
+    let mut seen = vec![usize::MAX; triangles.len()];
+    for (v, incident) in fans.into_iter().enumerate() {
+        let mut first = true;
+        for start in incident {
+            if seen[start] == v {
+                continue;
+            }
+            let replacement = if first {
+                v
+            } else {
+                vertices.push(vertices[v]);
+                vertices.len() - 1
+            };
+            first = false;
+            let mut queue = vec![start];
+            while let Some(i) = queue.pop() {
+                if seen[i] == v {
+                    continue;
+                }
+                if let Some(slot) = triangles[i].iter_mut().find(|value| **value == v) {
+                    seen[i] = v;
+                    *slot = replacement;
+                    queue.extend(graph[i].iter().copied());
+                }
+            }
+        }
+    }
 }
 
 // Start from the largest triangles. Compare every new point to a fixed
