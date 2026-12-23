@@ -31,7 +31,7 @@ pub use batch::{BatchOutput, BatchPlan, PointBlock};
 pub use building::Building;
 pub use cpu::Cpu;
 pub use ground::{GroundModel, SurfaceClass};
-pub use memory::GeoRam;
+pub use memory::{GeoRam, ReadFrame};
 pub use program::Program;
 pub use robust::Consensus;
 pub use roof::{Roof, RoofOptions, RoofSample, Seam, SeamKind, Survey};

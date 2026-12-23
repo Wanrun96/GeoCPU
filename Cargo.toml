@@ -1,6 +1,6 @@
 [package]
 name = "geocpu"
-version = "2.6.0"
+version = "2.7.0"
 edition = "2021"
 publish = false
 description = "A Rust virtual machine for 3D geometry that uses points as memory addresses"
@@ -9,4 +9,6 @@ license-file = "LICENSE"
 
 [dependencies]
 laz = "0.14.0"
+rayon = "1.12.0"
 spade = "2"
+wide = "1.7.1"

@@ -104,19 +104,21 @@ impl Frame {
         self.trees.push(KdTree::new(keys));
     }
 
-    fn search(&mut self, query: Point, best: &mut impl Candidates) {
+    fn ready(&mut self) {
+        if self.trees.is_empty() {
+            self.prepare();
+        } else if self.pending.len() >= BUFFER_LIMIT {
+            self.index_pending();
+        }
+    }
+
+    fn search(&self, query: Point, best: &mut impl Candidates) {
         if self.values.len() <= LEAF {
             for &mm in self.values.keys() {
                 consider(mm, query, best);
             }
             return;
         }
-        if self.trees.is_empty() {
-            self.prepare();
-        } else if self.pending.len() >= BUFFER_LIMIT {
-            self.index_pending();
-        }
-
         // All trees and pending keys compete for the same result slots.
         for &mm in &self.pending {
             consider(mm, query, best);
@@ -132,6 +134,14 @@ impl Frame {
 #[derive(Default, Debug)]
 pub struct GeoRam {
     frames: BTreeMap<u32, Frame>,
+}
+
+/// A read-only view over the live index. Concurrent searches borrow the
+/// same trees and pending keys. Rust excludes STORE until the view expires.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadFrame<'a> {
+    id: u32,
+    frame: &'a Frame,
 }
 
 impl GeoRam {
@@ -161,9 +171,7 @@ impl GeoRam {
 
     /// Return the nearest stored address, including any newly inserted keys.
     pub fn nearest(&mut self, query: Point) -> Res<Point> {
-        let mut best = (UNBOUNDED, query);
-        self.frame(query.frame)?.search(query, &mut best);
-        Ok(best.1)
+        self.read_frame(query.frame)?.nearest(query)
     }
 
     /// Return up to `k` distinct addresses in the query frame, including an
@@ -174,10 +182,46 @@ impl GeoRam {
         if k == 0 {
             return Err("k must be positive".into());
         }
+        self.read_frame(query.frame)?.nearest_k(query, k)
+    }
+
+    pub fn read_frame(&mut self, id: u32) -> Res<ReadFrame<'_>> {
+        let frame = self.frame(id)?;
+        frame.ready();
+        Ok(ReadFrame { id, frame })
+    }
+
+    fn frame(&mut self, id: u32) -> Res<&mut Frame> {
+        self.frames
+            .get_mut(&id)
+            .ok_or_else(|| format!("no stored address in frame {id}"))
+    }
+}
+
+impl ReadFrame<'_> {
+    pub fn nearest(&self, query: Point) -> Res<Point> {
+        same(self.id, query.frame)?;
+        let mut best = (UNBOUNDED, query);
+        self.frame.search(query, &mut best);
+        Ok(best.1)
+    }
+
+    pub fn lookup(&self, address: Point) -> Option<Point> {
+        if address.frame != self.id {
+            return None;
+        }
+        self.frame.values.get(&address.mm).copied()
+    }
+
+    pub fn nearest_k(&self, query: Point, k: usize) -> Res<Vec<Point>> {
+        same(self.id, query.frame)?;
+        if k == 0 {
+            return Err("k must be positive".into());
+        }
         if k == 1 {
             return Ok(vec![self.nearest(query)?]);
         }
-        let frame = self.frame(query.frame)?;
+        let frame = self.frame;
         let limit = k.min(frame.values.len());
         let mut best = TopK {
             limit,
@@ -190,12 +234,6 @@ impl GeoRam {
             .into_iter()
             .map(|(_, p)| p)
             .collect())
-    }
-
-    fn frame(&mut self, id: u32) -> Res<&mut Frame> {
-        self.frames
-            .get_mut(&id)
-            .ok_or_else(|| format!("no stored address in frame {id}"))
     }
 }
 

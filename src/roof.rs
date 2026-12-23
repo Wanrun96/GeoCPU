@@ -3,6 +3,7 @@ use crate::{
     alu::same, robust::adaptive, GeoAlu, GeoRam, GroundModel, Metres, PlaneFit, Point, Radius, Res,
     SurfaceClass,
 };
+use rayon::prelude::*;
 use spade::{DelaunayTriangulation, Point2, Triangulation};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,7 +79,8 @@ impl Survey {
             ram.store(p, p)?;
         }
         ram.prepare(keys[0].frame)?;
-        let mut raw = Vec::new();
+        let ram = ram.read_frame(keys[0].frame)?;
+        let ground = ground.reader(keys[0].frame)?;
         let mut seeds = GeoRam::default();
         let mut n_seeds = 0;
         // A small demonstration may contain just one or two faces. Larger
@@ -89,21 +91,21 @@ impl Survey {
         } else {
             opts.k.min(6).min(keys.len())
         };
-        for &point in &keys {
-            let Some(height) = ground.height_above(point, Radius(30_000))? else {
-                continue;
+        let evaluate = |&point: &Point| -> Res<Option<(RoofSample, bool)>> {
+            let Some(height) = GroundModel::interpolate(ground, point, Radius(30_000))? else {
+                return Ok(None);
             };
             if height.0 < 2.0 {
-                continue;
+                return Ok(None);
             }
             let near = ram.nearest_k(point, k)?;
             let Some(fit) = adaptive(point, &near, opts.tolerance)? else {
-                continue;
+                return Ok(None);
             };
             if fit.classify(point, Some(height), opts.tolerance)? != SurfaceClass::RoofCandidate {
-                continue;
+                return Ok(None);
             }
-            raw.push(RoofSample { point, height });
+            let mut seed = false;
             if context {
                 if let Some(full) = GeoAlu::fit_plane(&near)? {
                     if full.rms.0 <= 0.035
@@ -111,15 +113,29 @@ impl Survey {
                         && full.classify(point, Some(height), opts.tolerance)?
                             == SurfaceClass::RoofCandidate
                     {
-                        seeds.store(point, point)?;
-                        n_seeds += 1;
+                        seed = true;
                     }
                 }
+            }
+            Ok(Some((RoofSample { point, height }, seed)))
+        };
+        let raw: Vec<_> = if keys.len() >= 1024 {
+            keys.par_iter()
+                .with_min_len(256)
+                .map(evaluate)
+                .collect::<Res<_>>()?
+        } else {
+            keys.iter().map(evaluate).collect::<Res<_>>()?
+        };
+        for &(sample, seed) in raw.iter().flatten() {
+            if seed {
+                seeds.store(sample.point, sample.point)?;
+                n_seeds += 1;
             }
         }
         let mut candidates = Vec::new();
         let mut highest = BTreeMap::new();
-        for v in raw {
+        for (v, _) in raw.into_iter().flatten() {
             let p = v.point;
             if context
                 && (n_seeds < 4 || !GeoAlu::within(p, seeds.nearest_k(p, 4)?[3], Radius(7000))?)

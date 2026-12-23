@@ -163,3 +163,32 @@ fn station_program_sees_each_write_and_loads_the_predecessor() {
     assert_eq!(count, 320);
     assert_eq!(cpu.distance(0).unwrap().0, 0.5);
 }
+#[test]
+fn shared_frame_sees_buffer_and_concurrent_searches_match() {
+    let mut ram = geocpu::GeoRam::default();
+    let point = |x| geocpu::Point {
+        frame: 2,
+        mm: [x, 0, 0],
+    };
+    for i in 0..300 {
+        ram.store(point(i), point(-i)).unwrap();
+    }
+    ram.prepare(2).unwrap();
+    ram.store(point(1000), point(-1000)).unwrap();
+    let view = ram.read_frame(2).unwrap();
+    std::thread::scope(|s| {
+        for i in [3, 65, 136, 250, 1000] {
+            s.spawn(move || {
+                assert_eq!(view.nearest_k(point(i), 3).unwrap()[0], point(i));
+                assert_eq!(view.lookup(point(i)), Some(point(-i)));
+            });
+        }
+    });
+    assert!(view
+        .nearest(geocpu::Point {
+            frame: 1,
+            ..point(0)
+        })
+        .is_err());
+    assert!(view.nearest_k(point(0), 0).is_err());
+}

@@ -21,14 +21,24 @@ impl GroundModel {
     /// radius. Squared inverse distance weights favour the closest controls.
     /// No local support yields None. A missing frame is a caller error.
     pub fn height_above(&mut self, point: Point, radius: Radius) -> Res<Option<Metres>> {
+        Self::interpolate(self.reader(point.frame)?, point, radius)
+    }
+    pub(crate) fn reader(&mut self, frame: u32) -> Res<crate::ReadFrame<'_>> {
+        self.xy.read_frame(frame)
+    }
+    pub(crate) fn interpolate(
+        xy: crate::ReadFrame<'_>,
+        point: Point,
+        radius: Radius,
+    ) -> Res<Option<Metres>> {
         let q = project(point);
         let mut weighted = 0.0;
         let mut weights = 0.0;
-        for key in self.xy.nearest_k(q, 4)? {
+        for key in xy.nearest_k(q, 4)? {
             if !GeoAlu::within(q, key, radius)? {
                 break;
             }
-            let z = self.xy.lookup(key).expect("stored ground address").mm[2];
+            let z = xy.lookup(key).expect("stored ground address").mm[2];
             let dz = (i128::from(point.mm[2]) - i128::from(z)) as f64;
             if key == q {
                 return Ok(Some(Metres(dz / 1000.0)));

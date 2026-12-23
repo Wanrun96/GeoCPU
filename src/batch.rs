@@ -206,8 +206,19 @@ impl BatchPlan {
     }
 }
 
-// Contiguous, equal-length columns expose the inner loops to LLVM's vectorizer.
-// No CPU-specific intrinsics, unsafe code or target-feature requirements.
+use wide::{f64x4, i32x4};
+
+// Convert before subtracting. A signed 32-bit lane cannot hold the full
+// difference between the two extremes of the tile.
+#[inline(always)]
+fn norm4(cols: [&[i32]; 3], i: usize, center: [i32; 3]) -> f64x4 {
+    let [x, y, z] = std::array::from_fn(|j| {
+        let packed = i32x4::new(cols[j][i..i + 4].try_into().unwrap());
+        f64x4::from(packed) - f64x4::splat(center[j] as f64)
+    });
+    x * x + y * y + z * z
+}
+
 #[inline(always)]
 fn norm2(x: i32, y: i32, z: i32, center: [i32; 3]) -> f64 {
     let dx = f64::from(x) - f64::from(center[0]);
@@ -220,7 +231,12 @@ fn norm2(x: i32, y: i32, z: i32, center: [i32; 3]) -> f64 {
 fn distances([x, y, z]: [&[i32]; 3], center: [i32; 3], out: &mut [f64]) {
     let n = out.len();
     let (x, y, z) = (&x[..n], &y[..n], &z[..n]);
-    for i in 0..n {
+    let tail = n / 4 * 4;
+    for (i, d) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let result = norm4([x, y, z], i * 4, center).sqrt() / f64x4::splat(1000.);
+        d.copy_from_slice(&result.to_array());
+    }
+    for i in tail..n {
         out[i] = norm2(x[i], y[i], z[i], center).sqrt() / 1000.0;
     }
 }
@@ -230,7 +246,16 @@ fn within([x, y, z]: [&[i32]; 3], center: [i32; 3], radius: u32, out: &mut [u8])
     let r2 = f64::from(radius) * f64::from(radius);
     let n = out.len();
     let (x, y, z) = (&x[..n], &y[..n], &z[..n]);
-    for i in 0..n {
+    let tail = n / 4 * 4;
+    for (i, m) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let bits = norm4([x, y, z], i * 4, center)
+            .simd_le(f64x4::splat(r2))
+            .to_bitmask();
+        for (j, hit) in m.iter_mut().enumerate() {
+            *hit = ((bits >> j) & 1) as u8;
+        }
+    }
+    for i in tail..n {
         out[i] = u8::from(norm2(x[i], y[i], z[i], center) <= r2);
     }
 }
