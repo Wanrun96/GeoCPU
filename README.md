@@ -1,32 +1,22 @@
 # GeoCPU
 
-[По-русски](README.ru.md) · [Instruction set](docs/isa.md) · [Benchmarks](docs/benchmark.md) · [All rights reserved](LICENSE)
+[По-русски](README.ru.md) · [Project map](docs/README.md) · [Research](docs/literature/README.md) · [Cite GeoCPU](CITATION.cff) · [License](LICENSE)
 
-GeoCPU is an experimental **Rust virtual machine for 3D geometry**. A point can be both a value in a register and a **memory address**. For example, a program can use the coordinates of a survey station to look up a point on the roof directly above it.
+**GeoCPU is a Rust virtual machine for 3D geometry. A point can be a memory address.** A program can use a survey station’s coordinates to look up a point on the roof above it, then measure the height.
 
-The [`main` branch](https://github.com/Wanrun96/GeoCPU/tree/main) contains **GeoCPU 0.2**. The [**2.3 development branch**](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3) adds indexed spatial queries, LiDAR point cloud processing and local plane fitting.
+**[Explore GeoCPU 3.0 →](https://github.com/Wanrun96/GeoCPU/tree/feat/geocpu-3.0)** The development branch reconstructs buildings from LiDAR point clouds and compiles spatial filters for a programmable SystemVerilog core. **This branch, `main`, contains [GeoCPU 0.2](docs/guide-0.2.md)**, the geometry interpreter with 20 opcodes.
 
-## How steep is the roof?
+## A building from ten roof samples
 
-The [roof example](examples/roof.geo) starts with three survey points. From `P0`, the roof drops 3 m over 6 m to the east. A point 8 m to the north sits at the same height as `P0`.
+![GeoCPU 3.0 synthetic gable. Two planes meet at a 10 m ridge above an 8 m by 3 m footprint. Eaves are 8 m high. Volume is 216 cubic metres.](docs/gable.svg)
 
-![Roof plane through P0, P1 and P2. Its normal N0 gives a slope of 26.565051 degrees and a downhill direction of 90 degrees east.](docs/roof.svg)
+In the [3.0 sample cloud](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/examples/surface/cloud.csv), ten points lie on the roof and six on nearby level ground. [Separate ground controls](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/examples/surface/ground.csv) set the base at zero. The two roof planes meet at 10 m, with both eaves at 8 m. The mean height is 9 m, so the volume is **24 m² × 9 m = 216 m³**.
 
-```asm
-POINT P0 1 0    0    20000
-POINT P1 1 6000 0    17000
-POINT P2 1 0    8000 20000
+[Follow the reconstruction](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/docs/guide-3.0.md) · [Inspect the geometry test](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/tests/roofs.rs) · [Output formats](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/docs/guide-3.0.md#output-files)
 
-GNORMAL N0 P0 P1 P2
-GSLOPE  A0 N0
-GASPECT A1 N0
-```
+## How a point becomes an address
 
-The `1` selects a coordinate frame. The next three numbers are east, north and up in millimetres. `GNORMAL` finds a unit vector perpendicular to the roof. From that vector, `GSLOPE` measures the **26.565051°** incline and `GASPECT` gives the downhill direction, **90° clockwise from north**.
-
-## How can a point be an address?
-
-`P0` holds a station on the ground. `P1` holds a point on the roof directly above it. The program writes through `P0` and reads through a different register, `P2`.
+This example works in 0.2. The first number after a point register is its frame ID. The other three are east, north and up in millimetres.
 
 ```asm
 POINT P0 1 2000 3000 0
@@ -37,34 +27,24 @@ LOAD  P3 P2
 GDIST D0 P0 P3
 ```
 
-The frame and all three coordinates match, so `LOAD` retrieves the roof point. The distance in `D0` is **9 m**. When the exact address is unknown, `GNEAR` finds the nearest stored address in the same frame.
+`P0` and `P2` contain the same address, `(1, 2000, 3000, 0)`. The value stored there is a point 9 m higher. `LOAD` retrieves that point into `P3` and `GDIST` writes **9 m** to `D0`. With a different frame ID, the same XYZ would address a different entry.
 
-The [assembler](src/program.rs) checks operand types. The [interpreter](src/cpu.rs) rejects calculations that mix coordinate frames. Both examples use local Cartesian coordinates. GeoCPU expects geographic coordinates to be projected into a metric frame first.
+The [six-instruction roof example](docs/guide-0.2.md#a-roof-in-six-instructions) measures a plane's slope and downhill direction. The [instruction set](docs/isa.md) explains register types, units and failure cases. The [project map](docs/README.md#versions) traces how this idea developed into spatial indexing in 2.0 and local plane fitting in 2.3.
 
-## LiDAR point clouds in 2.3
+## What has been tested?
 
-The [point cloud tools](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/point-clouds.md) read integer CSV and uncompressed metric LAS 1.2–1.4. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
-
-In the [two-slope example](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3/examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
-
-| Query location | Downhill direction | Local classification |
+| Experiment | Recorded result | Scope |
 | --- | --- | --- |
-| West face | 270° west | `roof_candidate` |
-| East face | 90° east | `roof_candidate` |
-| Ridge | Undefined | `rough` |
-| Level ground | Undefined | `terrain_candidate` |
+| [Nearest neighbours](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/benchmark.md#k-nearest-addresses-on-usgs-lidar) | All 15,360 result ranks matched exhaustive search | Two USGS LiDAR samples from California |
+| [3.0 roof candidates](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/docs/benchmark.md#geocpu-30-reconstruction) | **97.70% precision · 65.48% recall** | 107,945 held-out points from one Illinois survey, compared with LAS building class 6 |
+| [FPGA verification](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/rtl/README.md) | 691 decisions across 11 programs matched the Rust reference | RTL and post-synthesis simulation. Board measurements are pending. |
 
-These labels describe small patches. The [Illinois LiDAR evaluation](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
+The Illinois scores count individual points. Building outlines and volumes still need independent survey measurements. See the [research questions](docs/README.md#open-questions) and [32 references](docs/literature/geocpu.bib).
 
-## Further reading
+## Author and permissions
 
-- [GeoCPU 0.2 guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/guide-0.2.md) covers typed registers, instruction traces and comparisons with direct Rust calls.
-- [GeoCPU 2.3 guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
-- [FPGA experiment](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/rtl/README.md) compares a standalone SystemVerilog spatial filter with the Rust implementation.
-- The [research guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/geocpu.bib) lists all 26 references.
+© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96) · [All rights reserved](LICENSE)
 
-## License
+You may read the source, examples and documentation on GitHub. Building, running, copying, modifying, redistributing or incorporating GeoCPU into another project requires prior written permission. Rights under applicable law and the [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content), including forks on GitHub, remain in effect.
 
-© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96). **[All rights reserved](LICENSE).**
-
-You may read the source and documentation on GitHub. Beyond the rights granted by GitHub's terms and applicable law, running, copying, modifying or redistributing the project requires prior written permission from the author.
+[Request permission](https://github.com/Wanrun96/GeoCPU/issues/new?title=GeoCPU%20permission%20request) with the version and intended use. Issues are public, so leave out confidential details.

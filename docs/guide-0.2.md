@@ -14,6 +14,8 @@ GeoCPU treats a 3D position as both a register value and a memory address. Its i
 
 Three points define a plane. In this example the roof drops 3 metres over a horizontal run of 6 metres to the east. The northern edge stays level.
 
+![The three roof samples give a slope of 26.565051 degrees and an eastward aspect.](roof.svg)
+
 ```asm
 POINT P0 1 0    0    20000
 POINT P1 1 6000 0    17000

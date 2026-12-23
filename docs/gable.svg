@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="380" viewBox="0 0 1040 380" role="img" aria-labelledby="title description">
+  <title id="title">GeoCPU · Synthetic gable from examples/surface/cloud.csv</title>
+  <desc id="description">Ten roof samples form two planes meeting at a three-metre ridge. The footprint is eight by three metres. A flat base, eight-metre eaves and a ten-metre ridge give a volume of 216 cubic metres.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".6">
+      <stop stop-color="#122e42"/><stop offset="1" stop-color="#091725"/>
+    </linearGradient>
+    <linearGradient id="front" x2=".15" y2="1">
+      <stop stop-color="#286680"/><stop offset="1" stop-color="#10344e"/>
+    </linearGradient>
+    <linearGradient id="face" x2=".8" y2=".55">
+      <stop stop-color="#42d4c2"/><stop offset="1" stop-color="#168391"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="7" cy="7" r="1.2" fill="#9ecde5" opacity=".17"/>
+    </pattern>
+  </defs>
+  <rect width="1040" height="380" rx="14" fill="url(#sky)"/>
+  <rect x="14" y="12" width="504" height="356" fill="url(#grid)"/>
+  <!-- Oblique projection in metres: (240 + 38x + 30y, 306 + 6x - 17y - 23z). -->
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <g stroke="#86bbd6" stroke-width="2">
+      <path d="M88 282L392 330L392 146L240 76L88 98Z" fill="url(#front)"/>
+      <path d="M392 330L482 279V95L392 146Z" fill="#143047"/>
+    </g>
+    <path d="M88 282L178 231L482 279 M88 98L392 146 M178 231V112" fill="none" stroke="#99cde4" stroke-width="1.6" stroke-dasharray="5 6" opacity=".46"/>
+    <path d="M164 87V294 M316 111V318 M88 144L392 192L482 141 M88 190L392 238L482 187 M88 236L392 284L482 233"
+          fill="none" stroke="#84bfd6" stroke-width="1.4" opacity=".25"/>
+    <g stroke="#a1fff0" stroke-width="2">
+      <path d="M88 98L178 47L330 25L240 76Z" fill="url(#face)"/>
+      <path d="M240 76L330 25L482 95L392 146Z" fill="#1f7788"/>
+    </g>
+    <path d="M164 87L254 36 M316 111L406 60" fill="none" stroke="#c3fff4" stroke-width="1.5" opacity=".8"/>
+    <path d="M240 76L330 25" stroke="#ffcf83" stroke-width="4"/>
+    <g fill="#eafffb" stroke="#0a2c3b" stroke-width="2.5">
+      <circle cx="88" cy="98" r="5.5"/>
+      <circle cx="164" cy="87" r="5.5"/>
+      <circle cx="240" cy="76" r="5.5" fill="#ffcf83"/>
+      <circle cx="316" cy="111" r="5.5"/>
+      <circle cx="392" cy="146" r="5.5"/>
+      <circle cx="178" cy="47" r="5.5"/>
+      <circle cx="254" cy="36" r="5.5"/>
+      <circle cx="330" cy="25" r="5.5" fill="#ffcf83"/>
+      <circle cx="406" cy="60" r="5.5"/>
+      <circle cx="482" cy="95" r="5.5"/>
+    </g>
+    <g fill="none" stroke="#a1bfd1" stroke-width="1.6">
+      <path d="M52 98V168 M52 212V282 M46 98H58 M46 282H58"/>
+      <path d="M240 90V166 M240 210V306 M234 306H246" stroke-dasharray="4 5"/>
+      <path d="M84 307L204 326 M268 336L388 355 M85 301L83 313 M389 349L387 361"/>
+      <path d="M406 355L422 346 M480 313L496 304 M403 350L409 360 M493 299L499 309"/>
+    </g>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3f9ff">
+    <g font-size="21" font-weight="bold" text-anchor="middle">
+      <text x="52" y="197">8 m</text>
+      <text x="240" y="195">10 m</text>
+      <text x="236" y="338">8 m</text>
+      <text x="451" y="337">3 m</text>
+    </g>
+    <path d="M534 35V345 M582 187H990" stroke="#325267" stroke-width="1.5"/>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="23" fill="#7de8d6">
+      <text x="582" y="80">footprint_m2</text>
+      <text x="582" y="250">volume_m3</text>
+    </g>
+    <g font-size="50" font-weight="bold">
+      <text x="580" y="142">24 m²</text>
+      <text x="580" y="312">216 m³</text>
+    </g>
+    <g text-anchor="end" font-size="25" fill="#bfd6e7">
+      <text x="990" y="137">8 m × 3 m</text>
+      <text x="990" y="307">24 m² × 9 m</text>
+    </g>
+  </g>
+</svg>
