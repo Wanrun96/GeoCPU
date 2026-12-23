@@ -31,6 +31,11 @@ pub(crate) enum Op {
     Knn,
     Fit,
     Planar,
+    And,
+    Or,
+    Xor,
+    Not,
+    RobustFit,
 }
 
 // Wire opcode = row index. New encodings are appended to preserve existing programs.
@@ -64,6 +69,11 @@ pub(crate) const ISA: &[(Op, &str, &str)] = &[
     (Op::Knn, "GKNN", "PP"),             // 1A + number of result registers
     (Op::Fit, "GFIT", "NDP"),            // 1B + number of neighbours
     (Op::Planar, "GPLANAR", "FDR"),      // 1C
+    (Op::And, "GAND", "FFF"),            // 1D
+    (Op::Or, "GOR", "FFF"),              // 1E
+    (Op::Xor, "GXOR", "FFF"),            // 1F
+    (Op::Not, "GNOT", "FF"),             // 20
+    (Op::RobustFit, "GRFIT", "NDPR"),    // 21 + number of neighbours
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -92,7 +102,7 @@ fn arity(op: Op, banks: &str) -> usize {
     match op {
         Op::Point | Op::Vector => 5,
         Op::Angle | Op::Radius => 2,
-        Op::Jump | Op::IfTrue | Op::IfFalse | Op::Knn | Op::Fit => banks.len() + 1,
+        Op::Jump | Op::IfTrue | Op::IfFalse | Op::Knn | Op::Fit | Op::RobustFit => banks.len() + 1,
         _ => banks.len(),
     }
 }
@@ -197,16 +207,16 @@ impl Program {
             }
         }
         let literal = match op {
-            Op::Fit => {
+            Op::Fit | Op::RobustFit => {
                 // Pack the two destinations in byte 1, leaving a full byte
-                // for the neighbour count and byte 2 for the query point.
+                // for the neighbour count. GRFIT adds R above P in byte 2.
                 word[1] |= word[2] << 4;
                 word[2] = word[3];
-                word[3] = t[4]
+                word[3] = t[banks.len() + 1]
                     .parse::<u8>()
                     .ok()
                     .filter(|&k| k >= 3)
-                    .ok_or("GFIT expects a count in 3..255")?;
+                    .ok_or_else(|| format!("{mnemonic} expects a count in 3..255"))?;
                 return Ok(word);
             }
             Op::Knn => {

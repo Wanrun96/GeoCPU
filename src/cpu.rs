@@ -162,11 +162,35 @@ impl Cpu {
             Op::Bound => self.b[out] = Some(GeoAlu::bounds(p(x)?, p(y)?)?),
             Op::Inside => self.f[out] = Some(GeoAlu::inside(p(x)?, read(&self.b, y, 'B')?)?),
             Op::Near => self.p[out] = Some(self.memory.nearest(p(x)?)?),
-            Op::Fit => {
-                let fit = self
-                    .memory
-                    .fit_plane(p(x)?, packed)?
-                    .ok_or("no unique plane normal")?;
+            Op::And | Op::Or | Op::Xor | Op::Not => {
+                let a = read(&self.f, x, 'F')?;
+                let b = if op == Op::Not {
+                    false
+                } else {
+                    read(&self.f, y, 'F')?
+                };
+                self.f[out] = Some(op.logic(a, b));
+            }
+            Op::Fit | Op::RobustFit => {
+                let fit = if op == Op::Fit {
+                    self.memory
+                        .fit_plane(p(x)?, packed)?
+                        .ok_or("no unique plane normal")?
+                } else {
+                    let q = p(x & 15)?;
+                    let tolerance = read(&self.r, x >> 4, 'R')?;
+                    let points = self.memory.nearest_k(q, packed)?;
+                    if points.len() != packed {
+                        return Err(format!(
+                            "GRFIT requires {packed} addresses, found {}",
+                            points.len()
+                        ));
+                    }
+                    GeoAlu::ransac(&points, tolerance)?
+                        .filter(|c| 2 * c.inliers.len() > packed)
+                        .ok_or("no majority plane consensus")?
+                        .plane
+                };
                 self.n[out & 15] = Some(fit.normal);
                 self.d[out >> 4] = Some(fit.rms);
             }
@@ -218,7 +242,7 @@ impl Cpu {
             format!("P{index} = F{} {:?} mm", p.frame, p.mm)
         };
         let value = match op {
-            Op::Fit => {
+            Op::Fit | Op::RobustFit => {
                 let (n, d) = (i & 15, i >> 4);
                 let normal = self.n[n].unwrap();
                 format!(

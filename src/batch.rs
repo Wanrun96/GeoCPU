@@ -3,7 +3,7 @@
 use crate::{
     alu::same,
     program::{Op, ISA},
-    Bounds, Cpu, GeoAlu, Point, Program, Radius, Res,
+    Bounds, Cpu, GeoAlu, Kernel, Point, Program, Radius, Res,
 };
 
 /// One frame, with signed 32-bit millimetre offsets from a 64-bit origin.
@@ -84,25 +84,16 @@ pub enum BatchOutput {
 impl BatchPlan {
     /// Accept POINT / RADIUS / GBOUND setup and one final spatial operation.
     pub fn compile(program: &Program) -> Res<Self> {
-        let (&last, setup) = program.words().split_last().ok_or("empty batch program")?;
-        let mut cpu = Cpu::default();
-        for (pc, &word) in setup.iter().enumerate() {
-            let (op, name, _) = ISA[word[0] as usize];
-            if !matches!(op, Op::Point | Op::Radius | Op::Bound)
-                || (op == Op::Point && word[1] == 0)
-            {
-                return Err(format!(
-                    "line {}: invalid batch setup {name}, P0 is reserved for input",
-                    program.line(pc)
-                ));
-            }
-            cpu.execute(word, program)
-                .map_err(|e| format!("line {}: {e}", program.line(pc)))?;
-        }
+        Kernel::compile(program)?
+            .single()
+            .ok_or_else(|| "expected a single batch operation".into())
+    }
+
+    pub(crate) fn resolve(cpu: &Cpu, last: [u8; 4], line: usize) -> Res<Self> {
         let [code, _, x, packed] = last.map(usize::from);
         let y = packed & 15;
         let z = packed >> 4;
-        let error = |s: &str| format!("line {}: {s}", program.line(setup.len()));
+        let error = |s: &str| format!("line {line}: {s}");
         let center = || {
             cpu.point(y)
                 .ok_or_else(|| error("define a constant center in P1..P15"))

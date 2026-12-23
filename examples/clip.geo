@@ -1,0 +1,10 @@
+# Points inside the sampling box and outside a closed 5 m exclusion zone.
+POINT P1 1 -5000 -5000 0
+POINT P2 1 5000 5000 3000
+POINT P3 1 0 0 0
+GBOUND B0 P1 P2
+RADIUS R0 5000
+GINSIDE F0 P0 B0
+GWITHIN F1 P0 P3 R0
+GNOT F1 F1
+GAND F2 F0 F1

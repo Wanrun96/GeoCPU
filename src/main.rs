@@ -2,7 +2,7 @@
 mod input;
 mod report;
 
-use geocpu::{BatchPlan, Cpu, GeoAlu, GeoRam, GroundModel, Point, PointBlock, Program, Radius};
+use geocpu::{Cpu, GeoAlu, GeoRam, GroundModel, Kernel, Point, PointBlock, Program, Radius};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
@@ -29,7 +29,7 @@ Inputs must already share the program's Cartesian frame."
 const BLOCK: usize = 65_536;
 
 struct Stream<W> {
-    plan: BatchPlan,
+    plan: Kernel,
     output: W,
     summary: bool,
     block: PointBlock,
@@ -43,8 +43,9 @@ struct Stream<W> {
 }
 
 impl<W: Write> Stream<W> {
-    fn new(plan: BatchPlan, mut output: W, summary: bool) -> io::Result<Self> {
-        let distance = matches!(plan, BatchPlan::Distance(_));
+    fn new(plan: Kernel, mut output: W, summary: bool) -> io::Result<Self> {
+        let distance = plan.is_distance();
+        let frame = plan.frame();
         if !summary {
             writeln!(
                 output,
@@ -56,13 +57,7 @@ impl<W: Write> Stream<W> {
             plan,
             output,
             summary,
-            block: PointBlock::with_capacity(
-                Point {
-                    frame: plan.frame(),
-                    mm: [0; 3],
-                },
-                BLOCK,
-            ),
+            block: PointBlock::with_capacity(Point { frame, mm: [0; 3] }, BLOCK),
             ids: Vec::with_capacity(BLOCK),
             distances: Vec::new(),
             mask: Vec::new(),
@@ -95,7 +90,7 @@ impl<W: Write> Stream<W> {
             return Ok(());
         }
         debug_assert_eq!(len, self.ids.len());
-        if matches!(self.plan, BatchPlan::Distance(_)) {
+        if self.plan.is_distance() {
             self.distances.resize(len, 0.0);
             self.plan
                 .distances_into(&self.block, &mut self.distances)
@@ -130,7 +125,7 @@ impl<W: Write> Stream<W> {
         self.flush_block()?;
         if self.summary {
             writeln!(self.output, "rows={rows} processed={}", self.processed)?;
-            if matches!(self.plan, BatchPlan::Distance(_)) {
+            if self.plan.is_distance() {
                 if self.processed > 0 {
                     writeln!(self.output, "min_m={} max_m={}", self.min, self.max)?;
                 }
@@ -279,7 +274,7 @@ impl Options {
 
 fn batch(source: &Path, path: &Path, flags: &[OsString]) -> Result<(), String> {
     let opts = Options::parse(flags, Mode::Batch)?;
-    let plan = BatchPlan::compile(&program(source)?)?;
+    let plan = Kernel::compile(&program(source)?)?;
     let input = open_input(path)?;
     let mut stream = Stream::new(plan, BufWriter::new(io::stdout().lock()), opts.summary)
         .map_err(|e| e.to_string())?;
