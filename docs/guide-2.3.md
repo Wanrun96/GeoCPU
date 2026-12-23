@@ -1,5 +1,7 @@
 # GeoCPU 2.3 guide
 
+This guide describes the historical 2.3 implementation. Use the [3.0 guide](guide-3.0.md) for current dependencies, LAZ and COPC input, reconstruction and FPGA compilation.
+
 [Project overview](../README.md) · [Русский обзор](../README.ru.md) · [License](../LICENSE)
 
 > The commands below document the author's experiments. Running or adapting the code requires [permission](../LICENSE).

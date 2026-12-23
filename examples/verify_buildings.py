@@ -3,8 +3,12 @@
 import argparse
 from collections import Counter
 import csv
+import hashlib
+import os
 from pathlib import Path
+from statistics import median
 import subprocess
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 
@@ -48,17 +52,44 @@ def check_mesh(folder):
     print(f"  {len(stats)} shells, {len(vertices)} vertices, {volume:.2f} m3")
 
 
+def time_first_node(binary, folder):
+    """Include process startup, decoding, fitting, triangulation and all output files."""
+    times = {1: [], 4: []}
+    checksums = set()
+    for iteration in range(6):
+        for workers in ((1, 4) if iteration % 2 == 0 else (4, 1)):
+            with TemporaryDirectory(dir=folder.parent) as tmp:
+                out = Path(tmp) / "model"
+                start = perf_counter()
+                subprocess.run([binary, "reconstruct", folder / "points.las", out,
+                                "--ground", folder / "ground.csv", "--las-metres"],
+                               check=True, stdout=subprocess.DEVNULL,
+                               env=dict(os.environ, RAYON_NUM_THREADS=str(workers)))
+                elapsed = perf_counter() - start
+                if iteration:
+                    times[workers].append(elapsed)
+                checksums.add(tuple((f.name, hashlib.sha256(f.read_bytes()).digest())
+                                    for f in sorted(out.iterdir())))
+    if len(checksums) != 1:
+        raise AssertionError("different outputs across thread counts")
+    for n, values in times.items():
+        print(f"Workers {n}: median {median(values):.4f}s, range {min(values):.4f} to {max(values):.4f}s")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--time", action="store_true", help="compare 1 and 4 workers on the first input")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     totals = Counter()
     for folder in sorted(args.inputs.iterdir()):
         if not (folder / "reference.csv").is_file():
             continue
+        if args.time and not totals:
+            time_first_node(args.binary.resolve(), folder)
         out = args.output / folder.name
         start = perf_counter()
         subprocess.run([args.binary.resolve(), "reconstruct", folder / "points.las", out,

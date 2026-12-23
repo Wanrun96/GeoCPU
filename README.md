@@ -4,7 +4,15 @@
 
 GeoCPU is an experimental **Rust virtual machine for 3D geometry**. A point can be both a value in a register and a **memory address**. For example, a program can use the coordinates of a survey station to look up a point on the roof directly above it.
 
-The [`main` branch](https://github.com/Wanrun96/GeoCPU/tree/main) contains **GeoCPU 0.2**. The [**2.3 development branch**](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3) adds indexed spatial queries, LiDAR point cloud processing and local plane fitting.
+**GeoCPU 3.0** reconstructs roof surfaces and estimates building volumes from LiDAR. It can also compile a spatial filter into a program for the [SystemVerilog core](rtl/README.md). The [3.0 guide](docs/guide-3.0.md) covers the workflow and [validation results](docs/benchmark.md#geocpu-30-reconstruction).
+
+## Reconstruct the example building
+
+```sh
+cargo run --release --locked -- reconstruct examples/surface/cloud.csv target/gable-demo --ground examples/surface/ground.csv
+```
+
+Open `target/gable-demo/index.html` to rotate the model and compare it with the original points. The two faces meet along a 3 m ridge. The footprint is 24 m² and the estimated volume is 216 m³. The same directory contains the OBJ and CSV measurements. Use a fresh directory for each run.
 
 ## How steep is the roof?
 
@@ -41,11 +49,11 @@ The frame and all three coordinates match, so `LOAD` retrieves the roof point. T
 
 The [assembler](src/program.rs) checks operand types. The [interpreter](src/cpu.rs) rejects calculations that mix coordinate frames. Both examples use local Cartesian coordinates. GeoCPU expects geographic coordinates to be projected into a metric frame first.
 
-## LiDAR point clouds in 2.3
+## Local measurements in a LiDAR cloud
 
-The [point cloud tools](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/point-clouds.md) read integer CSV and uncompressed metric LAS 1.2–1.4. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
+The [point cloud tools](docs/point-clouds.md) read integer CSV, metric LAS 1.2–1.4, LAZ and local COPC files. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
 
-In the [two-slope example](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3/examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
+In the [two-slope example](examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
 
 | Query location | Downhill direction | Local classification |
 | --- | --- | --- |
@@ -54,14 +62,14 @@ In the [two-slope example](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces
 | Ridge | Undefined | `rough` |
 | Level ground | Undefined | `terrain_candidate` |
 
-These labels describe small patches. The [Illinois LiDAR evaluation](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
+These labels describe small patches. The [Illinois LiDAR evaluation](docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
 
 ## Further reading
 
 - [GeoCPU 0.2 guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/guide-0.2.md) covers typed registers, instruction traces and comparisons with direct Rust calls.
-- [GeoCPU 2.3 guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
-- [FPGA experiment](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/rtl/README.md) compares a standalone SystemVerilog spatial filter with the Rust implementation.
-- The [research guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/geocpu.bib) lists all 26 references.
+- [GeoCPU 2.3 guide](docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
+- [FPGA verification](rtl/README.md) compares the programmable core and the standalone filter with Rust in RTL and mapped simulation. Physical board tests are pending.
+- The [research guide](docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](docs/literature/geocpu.bib) lists all 26 references.
 
 ## License
 

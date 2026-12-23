@@ -4,6 +4,60 @@
 
 The main question is how much a coordinate instruction costs once its operands are ready. The second question is when preparing those operands pays for itself.
 
+## GeoCPU 3.0 reconstruction
+
+The [reconstruction command](guide-3.0.md) uses local plane fits and nearby planar support to identify roof candidates. We tested the release build on Windows x86-64 on 23 December 2026. Data came from the [Illinois USGS survey](#surface-analysis-on-illinois-lidar) using the same coordinate conversion, duplicate handling, ground controls and hidden evaluation labels as the 2.3 experiment.
+
+The development set contains the three original EPT nodes. We chose the three neighbours one Y index lower for validation. A first version requiring only proximity to planar samples reached 94.38% precision and 93.69% recall there. False positives on vegetation motivated a further test of the distance to the supported planes. We chose the final distances on the development set, revisited validation, then tested the unchanged method on the three neighbours one Y index higher. All nine nodes come from a single survey. Only the last three were held out for the final method.
+
+| Set | Queries | Reference class 6 | 3.0 candidates | True positives | 3.0 precision | 3.0 recall | 2.3 precision | 2.3 recall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Development | 132,784 | 31,862 | 29,777 | 28,764 | 96.60% | 90.28% | 97.21% | 71.90% |
+| Validation | 133,063 | 39,068 | 37,767 | 36,485 | 96.61% | 93.39% | 97.69% | 80.56% |
+| Final holdout | 107,945 | 23,890 | 16,013 | 15,644 | 97.70% | 65.48% | 98.51% | 49.98% |
+
+Precision divides true positives by the number of candidates. Recall divides them by the number of reference building addresses. These scores apply to distinct points before triangulation. Class 6 covers buildings, including walls, whereas the detector looks for elevated patches up to 65° from horizontal. The target of 95% precision and 90% recall was met on the first two sets. Recall fell short on the holdout.
+
+| Holdout node | Class 6 recovered | Candidates | Closed shells |
+| --- | ---: | ---: | ---: |
+| 10-764-372-511 | 6,073 / 14,055 | 6,096 | 12 |
+| 11-1511-748-1023 | 3,206 / 3,220 | 3,207 | 1 |
+| 11-1524-708-1023 | 6,365 / 6,615 | 6,710 | 8 |
+
+The first holdout node accounts for 7,982 of the 8,246 misses. Of these 7,982 points, 4,149 had an original 16-neighbour slope above 65° and 6,789 had RMS above 100 mm. The groups overlap. Across the three holdout nodes 325 of 369 false positives were vegetation. A separate reference for roof faces and façades would help distinguish missed roof returns from wall returns.
+
+The [independent mesh check](../examples/verify_buildings.py) reads the exported OBJ. It checks every directed edge against its reverse and compares the total signed tetrahedron volume per file against the sum of vertical prisms. All nine files passed, covering 59 development, 87 validation and 21 holdout shells. These are connected mesh components. One real building can produce several components and adjacent buildings can merge. Ground points were sampled from existing survey labels. No independent building outlines or volumes were available.
+
+A separate [synthetic regression](../tests/roofs.rs) found that two disconnected groups could form a plausible support plane. Requiring connectivity within the configured gap removed the spurious patch. Repeating the checks after that change left all nine nodes' scores unchanged.
+
+### Reproduce the 3.0 evaluation
+
+Run from the root with Python 3.10 or later. On Windows append `.exe` to the binary path. Use new output directory names on repeated runs. Downloads are hash-checked and cached. Once cached, omit `--download`.
+
+```sh
+cargo fetch --locked
+cargo build --locked --offline --release
+python -m pip install numpy laspy lazrs pyproj
+python examples/verify_surfaces.py target/release/geocpu --download --output target/dev-data
+python examples/verify_surfaces.py target/release/geocpu --download --validation --output target/val-data
+python examples/verify_surfaces.py target/release/geocpu --download --holdout --output target/test-data
+python examples/verify_buildings.py target/release/geocpu target/dev-data target/dev-models --time
+python examples/verify_buildings.py target/release/geocpu target/val-data target/val-models
+python examples/verify_buildings.py target/release/geocpu target/test-data target/test-models
+python examples/verify_compression.py target/release/geocpu --download
+cargo run --release --locked --offline --example throughput -- 1000003
+```
+
+The [compressed input check](../examples/verify_compression.py) compared row numbers and distances with laspy and NumPy for 64,603 selected rows across repeated crops and class filters. Inputs were two [laspy COPC fixtures](https://github.com/laspy/laspy/tree/master/tests/data), including the multi-page hierarchy, and an Illinois LAZ node. Counts include repeated selections.
+
+### Timing and repeatability
+
+With one warm-up and five timed runs per worker count, the first development node (43,896 points) took a median **2.3009 s with one worker** (1.9336–5.5414 s) and **1.2526 s with four** (0.8810–2.9898 s). The 1.84× ratio includes process startup, decoding, indexing, geometry and writing all seven files. Their hashes matched across all twelve runs. The measurement used the final plane support check.
+
+The four-lane distance kernel introduced in 2.7 took 1.636 ms for 1,000,003 packed points. The direct packed Rust loop took 1.486 ms in the same seven-round run. The maximum absolute difference from the scalar ALU was 4.55 × 10⁻¹³ m. These results establish agreement and show no speed advantage for explicit SIMD in this run. [FPGA results](../rtl/README.md) cover simulation and synthesis only.
+
+## Earlier CPU experiments
+
 The original distance, static nearest-address and LAS experiments used Linux x86-64 on a host reporting Intel Xeon Platinum 8573C, Rust 1.85.0, LLVM 19.1.7 and the Cargo release profile with `-C target-cpu=native`. Each executable ran on one logical CPU (Linux `taskset -c 2`). Each figure is the median of seven measured passes after one warm-up. CPU frequency, cache state and other workloads were uncontrolled. The two sessions used the same deterministic workloads. Timing intervals below are observed minima and maxima.
 
 ## Ten million distances to a fixed point
@@ -174,7 +228,7 @@ For a concrete tie in the first node, the probe at `(-12754708290, 3997496855, 5
 
 ### Reproduce the LiDAR check
 
-Use Python with NumPy, laspy and lazrs for the external check. GeoCPU itself uses only the Rust standard library. Run these commands from the repository root. On Windows the binary path ends in `.exe`.
+Use Python with NumPy, laspy and lazrs for the external check. Run these commands from the repository root after `cargo fetch --locked`. On Windows the binary path ends in `.exe`.
 
 ```sh
 cargo build --release --locked --offline --bin geocpu

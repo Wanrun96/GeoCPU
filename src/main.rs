@@ -13,6 +13,7 @@ const HELP: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     "
   geocpu [PROGRAM.geo]
+  geocpu compile PROGRAM.geo [--origin-mm X Y Z]
   geocpu batch PROGRAM.geo POINTS.csv [--summary]
   geocpu batch PROGRAM.geo POINTS.las --las-metres [--class N] [--summary]
   geocpu knn POINTS.csv QUERIES.csv K
@@ -20,7 +21,7 @@ const HELP: &str = concat!(
   geocpu reconstruct POINTS OUTPUT_DIR --ground GROUND.csv [--k N] [--gap-mm N]
                      [--rms-mm N] [--las-metres] [--class N]
   geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N] [--robust]
-  geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N]
+  geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N] [--robust]
 
 CSV requires x_mm,y_mm,z_mm. Use --las-metres for metric LAS, LAZ or COPC.
 Optionally crop any input cloud with --box-mm X0 Y0 Z0 X1 Y1 Z1.
@@ -420,6 +421,36 @@ fn main() -> Result<(), String> {
             println!("geocpu {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
+        [command, source, args @ ..] if command == "compile" => {
+            let mut mm = [0i64; 3];
+            match args {
+                [] => {}
+                [flag, coords @ ..] if flag == "--origin-mm" && coords.len() == 3 => {
+                    for (slot, value) in mm.iter_mut().zip(coords) {
+                        *slot = value
+                            .to_str()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or("expected --origin-mm X Y Z")?;
+                    }
+                }
+                _ => return Err(HELP.into()),
+            }
+            let kernel = Kernel::compile(&program(source.as_ref())?)?;
+            let words = kernel.fpga_words(Point {
+                frame: kernel.frame(),
+                mm,
+            })?;
+            let mut out = BufWriter::new(io::stdout().lock());
+            return output_status((|| {
+                for word in words {
+                    for byte in word {
+                        write!(out, "{byte:02x}")?
+                    }
+                    writeln!(out)?;
+                }
+                out.flush()
+            })());
+        }
         [command, source, path, flags @ ..] if command == "batch" => {
             return batch(source.as_ref(), path.as_ref(), flags)
         }
@@ -469,7 +500,11 @@ fn main() -> Result<(), String> {
             ));
         }
         [path]
-            if path != "batch" && path != "knn" && path != "surface" && path != "reconstruct" =>
+            if path != "batch"
+                && path != "knn"
+                && path != "surface"
+                && path != "reconstruct"
+                && path != "compile" =>
         {
             program(path.as_ref())?
         }

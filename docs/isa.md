@@ -1,8 +1,8 @@
-# GeoCPU instruction set · 2.3
+# GeoCPU instruction set · 3.0
 
 [Project overview](../README.md) · [Assembler](../src/program.rs) · [Interpreter](../src/cpu.rs) · [Spatial ALU](../src/alu.rs)
 
-GeoCPU 2.3 adds [GFIT and GPLANAR](#local-plane-fitting) at opcodes `1B` and `1C`. All 27 earlier encodings, including [GKNN](#k-nearest-addresses), retain their meanings. The [dynamic GeoRAM index](#memory-and-faults) was introduced in 2.1.
+GeoCPU 3.0 implements 34 opcodes. The [Boolean instructions and robust fit](#boolean-operations-and-robust-fitting) extend the 2.3 instruction set. All encodings through `1C` retain their meanings. The [programmable FPGA core](../rtl/README.md) runs the six mask operations with constants supplied by the compiler.
 
 ## Coordinates and registers
 
@@ -24,7 +24,7 @@ A frame ID is an unsigned 32-bit label supplied by the caller. In trace values s
 
 ## Encoding
 
-Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the result register, the address register for STORE or both result registers for GFIT. Register indices are zero-based. Unused bytes and unused high bits are zero.
+Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the result register, the address register for STORE or both result registers for GFIT and GRFIT. Register indices are zero-based. Unused bytes and unused high bits are zero.
 
 | Form | Byte 1 | Byte 2 | Byte 3 |
 | --- | --- | --- | --- |
@@ -32,6 +32,7 @@ Each word has four bytes. Byte 0 identifies the operation. Byte 1 selects the re
 | Two registers | First | Second | 0 |
 | GKNN | First destination P | Query P | Unsigned count 1–16 |
 | GFIT | N in low nibble, D in high nibble | Query P | Unsigned count 3–255 |
+| GRFIT | N in low nibble, D in high nibble | P in low nibble, R in high nibble | Unsigned count 3–255 |
 | Three registers | First | Second | Third |
 | Four registers | First | Second | Third in low nibble, fourth in high nibble |
 | Jump | Flag index for conditional jumps, otherwise 0 | Target PC low byte | Target PC high byte |
@@ -125,6 +126,20 @@ The implementation subtracts an integer origin before converting to binary64. A 
 
 RMS is the square root of the mean of the K squared perpendicular distances to the centroid plane. The fit recomputes these distances directly. To suppress roundoff on exact planes, projections within 32 binary64 epsilons of the local coordinate scale are set to zero, capped at 10⁻⁹ mm. Neighbour ranking remains exact. Plane fitting is floating-point and sensitive to outliers. Three noncollinear observations always define a plane, so use larger K to evaluate roughness. The [example](../examples/fit.geo) uses six points.
 
+### Boolean operations and robust fitting
+
+| Hex | Assembly | Result |
+| --- | --- | --- |
+| 1D | `GAND F2 F0 F1` | Both inputs are true. |
+| 1E | `GOR F2 F0 F1` | At least one input is true. |
+| 1F | `GXOR F2 F0 F1` | Exactly one input is true. |
+| 20 | `GNOT F1 F1` | Invert the old value of F1. |
+| 21 | `GRFIT N1 D2 P3 R4 16` | Use R4 as the inlier distance for 16 neighbours of P3. Store the fitted unit normal and inlier RMS. |
+
+Boolean instructions read both binary operands even if the first determines the result. Uninitialized flags fault before a write. GRFIT encodes the example as `21 21 43 10`. It requires all K neighbours, a stable plane and a strict majority of inliers. Failure leaves both destinations intact. The query selects neighbours and need not be an inlier.
+
+[RANSAC](../src/robust.rs) enumerates triples for up to nine points. For larger sets it draws 64 triples with a fixed seed and skips repeated indices. It discards degenerate planes, counts perpendicular distances within the inclusive tolerance and breaks support ties by squared residual sum. Orthogonal regression and membership updates repeat until the inlier set stabilizes, for at most eight refits. `GeoAlu::ransac` exposes the supporting indices without imposing the instruction's majority requirement. The CLI's adaptive local analysis has separate [query support rules](guide-3.0.md).
+
 ### Compiling a batch
 
 A [batch plan](../src/batch.rs) reserves P0 for the input stream. It executes constant POINT, RADIUS and GBOUND setup once, then applies one final operation to every record. Destination registers must be well typed. The returned array contains the values that the final instruction would write to the destination on each invocation.
@@ -135,11 +150,11 @@ A [batch plan](../src/batch.rs) reserves P0 for the input stream. It executes co
 | `GWITHIN F0 P0 P1 R0` | Center P1 and radius R0 | One byte per row, 0 or 1 |
 | `GINSIDE F0 P0 B0` | Box B0 | One byte per row, 0 or 1 |
 
-The registers in the constant and destination positions can vary. Any write to P0, use of P0 during setup, memory access, control flow, missing operand or extra calculation fails compilation. The original interpreter remains available for full programs.
+The [Kernel compiler](../src/kernel.rs) used by `batch` also accepts sequences of GINSIDE, GWITHIN and Boolean operations. Each predicate reads the stream from P0. All constant setup precedes the first predicate. The compiler checks frame consistency and flag initialization. The final destination selects the output. [clip.geo](../examples/clip.geo) keeps points inside a box and outside a closed sphere. GDIST must stand alone after setup. Any write to P0, use of P0 during setup, memory access or control flow fails compilation. The original interpreter remains available for full programs.
 
 Each [PointBlock](../src/batch.rs) stores a frame, a signed 64-bit XYZ origin and three contiguous arrays of signed 32-bit offsets. All coordinates use integer millimetres. Appending a point outside the representable range leaves the block unchanged. The command-line reader starts a new block at that point. Library callers can use `clear` to rebase an empty or consumed block. The query checks frame equality and the length of any caller-supplied output buffer.
 
-For a local center, GDIST takes one square root of the sum of squares in binary64. Its last bits can differ from scalar hypot. With a distant center the plan falls back to scalar arithmetic. GINSIDE clips bounds to the representable tile domain and returns all zeroes on an empty intersection.
+For a local center, GDIST takes one square root of the sum of squares in binary64. Its last bits can differ from scalar hypot. GDIST and the local GWITHIN path convert signed offsets to four binary64 lanes before subtraction and process the tail scalarly. With a distant center the plan falls back to scalar arithmetic. GINSIDE clips bounds to the representable tile domain and returns all zeroes on an empty intersection.
 
 The scalar GWITHIN comparison uses exact integer squared distances. The packed loop also gives exact decisions. For a local center and radius at most 2²⁶ mm, the threshold is at most 2⁵². All integer partial sums through that threshold plus one are exactly representable in binary64. A larger nonnegative term or sum cannot round down past that threshold. For larger radii or nonlocal centers the integer implementation handles each row. The [RTL subset](../rtl/README.md) implements both predicates using only integer logic.
 

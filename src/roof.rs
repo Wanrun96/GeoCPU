@@ -25,19 +25,19 @@ impl Default for RoofOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoofSample {
     pub point: Point,
     pub height: Metres,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Survey {
     /// One entry per accepted, distinct XYZ before removing overlapping XY.
     pub candidates: Vec<RoofSample>,
     pub roofs: Vec<Roof>,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Roof {
     pub vertices: Vec<RoofSample>,
     /// Counterclockwise indices into vertices.
@@ -53,7 +53,7 @@ pub enum SeamKind {
     Valley,
     Crease,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Seam {
     pub planes: [usize; 2],
     pub kind: SeamKind,
@@ -82,7 +82,7 @@ impl Survey {
         let ram = ram.read_frame(keys[0].frame)?;
         let ground = ground.reader(keys[0].frame)?;
         let mut seeds = GeoRam::default();
-        let mut n_seeds = 0;
+        let mut seed_planes = BTreeMap::new();
         // A small demonstration may contain just one or two faces. Larger
         // surveys require independent support from nearby low-residual fits.
         let context = keys.len() >= 2 * opts.k;
@@ -91,7 +91,7 @@ impl Survey {
         } else {
             opts.k.min(6).min(keys.len())
         };
-        let evaluate = |&point: &Point| -> Res<Option<(RoofSample, bool)>> {
+        let evaluate = |&point: &Point| -> Res<Option<(RoofSample, Option<PlaneFit>)>> {
             let Some(height) = GroundModel::interpolate(ground, point, Radius(30_000))? else {
                 return Ok(None);
             };
@@ -105,15 +105,16 @@ impl Survey {
             if fit.classify(point, Some(height), opts.tolerance)? != SurfaceClass::RoofCandidate {
                 return Ok(None);
             }
-            let mut seed = false;
+            let mut seed = None;
             if context {
                 if let Some(full) = GeoAlu::fit_plane(&near)? {
                     if full.rms.0 <= 0.035
                         && GeoAlu::slope(full.normal).0 <= 45.0
+                        && connected(&near, opts.gap)?
                         && full.classify(point, Some(height), opts.tolerance)?
                             == SurfaceClass::RoofCandidate
                     {
-                        seed = true;
+                        seed = Some(full);
                     }
                 }
             }
@@ -128,19 +129,36 @@ impl Survey {
             keys.iter().map(evaluate).collect::<Res<_>>()?
         };
         for &(sample, seed) in raw.iter().flatten() {
-            if seed {
+            if let Some(plane) = seed {
                 seeds.store(sample.point, sample.point)?;
-                n_seeds += 1;
+                seed_planes.insert(sample.point, plane);
             }
         }
         let mut candidates = Vec::new();
         let mut highest = BTreeMap::new();
         for (v, _) in raw.into_iter().flatten() {
             let p = v.point;
-            if context
-                && (n_seeds < 4 || !GeoAlu::within(p, seeds.nearest_k(p, 4)?[3], Radius(7000))?)
-            {
-                continue;
+            if context {
+                if seed_planes.len() < 4 {
+                    continue;
+                }
+                // Near a building a tree can have plenty of close neighbours
+                // but still lie well above or below every supported plane.
+                let mut nearby = 0;
+                let mut supported = false;
+                for key in seeds.nearest_k(p, 16)? {
+                    if !GeoAlu::within(p, key, Radius(10_000))? {
+                        break;
+                    }
+                    nearby += 1;
+                    supported |= seed_planes[&key].distance(p)?.0 <= 1.5;
+                    if nearby >= 4 && supported {
+                        break;
+                    }
+                }
+                if nearby < 4 || !supported {
+                    continue;
+                }
             }
             candidates.push(v);
             highest.insert([p.mm[0], p.mm[1]], v);
@@ -148,6 +166,31 @@ impl Survey {
         let roofs = triangulate(highest.into_values().collect(), opts)?;
         Ok(Self { candidates, roofs })
     }
+}
+
+// A fitted plane can run through two disjoint lines at different heights.
+// Only let it support other samples if its own neighbours form one patch.
+fn connected(points: &[Point], gap: Radius) -> Res<bool> {
+    // GeoRAM orders neighbours by distance to the stored query at index 0.
+    if GeoAlu::within(points[0], points[points.len() - 1], gap)? {
+        return Ok(true);
+    }
+    let mut todo = vec![points[0]];
+    let mut pending = points[1..].to_vec();
+    while let Some(q) = todo.pop() {
+        let mut i = 0;
+        while i < pending.len() {
+            if GeoAlu::within(q, pending[i], gap)? {
+                todo.push(pending.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if pending.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn offset(p: Point, origin: Point) -> [f64; 3] {

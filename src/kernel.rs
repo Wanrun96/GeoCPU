@@ -83,6 +83,54 @@ impl Kernel {
     pub fn frame(&self) -> u32 {
         self.frame
     }
+
+    /// Encode 256-bit predicate words, most significant byte first, for
+    /// rtl/geo_core.sv. All coordinates must fit one signed 32-bit tile.
+    pub fn fpga_words(&self, origin: crate::Point) -> Res<Vec<[u8; 32]>> {
+        same(self.frame, origin.frame)?;
+        if self.stages.len() > 16 {
+            return Err("FPGA program exceeds 16 instructions".into());
+        }
+        let relative = |mm| {
+            crate::batch::offsets(
+                origin,
+                crate::Point {
+                    frame: self.frame,
+                    mm,
+                },
+            )
+            .ok_or("FPGA constant outside signed 32-bit offsets")
+        };
+        let mut words = Vec::with_capacity(self.stages.len());
+        for stage in &self.stages {
+            let mut word = [0u8; 32];
+            word[..2].copy_from_slice(&stage.word[..2]);
+            match stage.spatial {
+                Some(BatchPlan::Distance(_)) => return Err("FPGA requires a mask program".into()),
+                Some(plan) => {
+                    let (a, b, r) = match plan {
+                        BatchPlan::Inside(bounds) => {
+                            (relative(bounds.min_mm)?, relative(bounds.max_mm)?, 0)
+                        }
+                        BatchPlan::Within(center, r) => (relative(center.mm)?, [0; 3], r.0),
+                        _ => unreachable!(),
+                    };
+                    for (dst, x) in word[4..28]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(a.into_iter().chain(b))
+                    {
+                        *dst = x.to_be_bytes();
+                    }
+                    word[28..].copy_from_slice(&r.to_be_bytes());
+                }
+                None => word[2..4].copy_from_slice(&stage.word[2..]),
+            }
+            words.push(word);
+        }
+        Ok(words)
+    }
     pub fn is_distance(&self) -> bool {
         matches!(self.single(), Some(BatchPlan::Distance(_)))
     }

@@ -101,3 +101,34 @@ fn unsupported_ground_and_no_bridging_across_gaps() {
     )
     .is_err());
 }
+
+#[test]
+fn shared_survey_fit_is_repeatable_and_keeps_parallel_planes_separate() {
+    // Two fully sampled decks and one floating six-point patch. The patch
+    // is in range of the support points but 3 m from both fitted planes.
+    let mut points = Vec::new();
+    for x in 0..32 {
+        for y in 0..32 {
+            points.push(p(x * 250, y * 250, 5000));
+            points.push(p(15000 + x * 250, y * 250, 5000));
+        }
+    }
+    for x in 0..3 {
+        for y in 0..2 {
+            points.push(p(11000 + x * 100, 2000 + y * 100, 8000));
+        }
+    }
+    let run = |n, cloud: &[Point]| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap();
+        pool.install(|| Survey::reconstruct(cloud, &mut ground(), RoofOptions::default()).unwrap())
+    };
+    let a = run(1, &points);
+    points.reverse();
+    let b = run(3, &points);
+    assert_eq!(a.candidates.len(), 2048);
+    assert_eq!(a.roofs.len(), 2);
+    assert!(a == b, "survey results depend on workers or input order");
+}

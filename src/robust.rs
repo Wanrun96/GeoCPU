@@ -130,7 +130,7 @@ pub(crate) fn adaptive(query: Point, keys: &[Point], tolerance: Radius) -> Res<O
         }
         if count >= 5 {
             if let Some(c) = consensus(local, tolerance, Some(query))? {
-                if c.inliers.len() >= count.min(4) && c.inliers.len() * 3 >= count * 2 {
+                if c.inliers.len() * 3 >= count * 2 {
                     return Ok(Some(c.plane));
                 }
             }

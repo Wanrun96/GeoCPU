@@ -88,6 +88,51 @@ const PATCHES: &str = "examples/surface/queries.csv";
 const GROUND: &str = "examples/surface/ground.csv";
 
 #[test]
+fn reconstruction_writes_complete_reports_once_and_refuses_existing_paths() {
+    let output = std::env::temp_dir().join(format!(
+        "geocpu-model-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_geocpu"))
+            .args(["reconstruct", "examples/surface/cloud.csv"])
+            .arg(&output)
+            .args(["--ground", GROUND])
+            .output()
+            .unwrap()
+    };
+    assert!(ok(run()).contains("points=16 candidates=10 components=1"));
+    let read = |name: &str| std::fs::read_to_string(output.join(name)).unwrap();
+    let model = read("model.obj");
+    assert_eq!(model.lines().filter(|s| s.starts_with("f ")).count(), 26);
+    assert!(read("buildings.csv").contains("24.000000,216.000000"));
+    assert!(read("seams.csv").contains("Ridge"));
+    assert_eq!(read("planes.csv").lines().count(), 3);
+    assert_eq!(read("contours.csv").lines().count(), 11);
+    assert_eq!(read("candidates.csv").lines().count(), 11);
+    let page = read("index.html");
+    assert!(page.contains("const origin") && !page.contains("/*SURVEY*/"));
+    assert!(!run().status.success());
+    assert_eq!(read("model.obj"), model);
+    for file in [
+        "model.obj",
+        "buildings.csv",
+        "seams.csv",
+        "planes.csv",
+        "contours.csv",
+        "candidates.csv",
+        "index.html",
+    ] {
+        std::fs::remove_file(output.join(file)).unwrap();
+    }
+    std::fs::remove_dir(output).unwrap();
+}
+
+#[test]
 fn surface_separates_roof_faces_ridge_and_ground() {
     let data = include_bytes!("../examples/surface/cloud.csv");
     let out = ok(run_with_input(

@@ -69,7 +69,7 @@ A position tagged with a coordinate frame can serve as both an operand and a mem
 
 ## 4. Checking LiDAR input
 
-The [reader](../../src/input.rs) accepts uncompressed LAS 1.2–1.4 files whose coordinates are in metres after applying scale and offset. The [CLI](../point-clouds.md) assigns the program's frame tag to the data. Check the units, axis order and vertical datum before running the program. Matching frame tags establish only that the identifiers agree.
+The [reader](../../src/input.rs) accepts LAS 1.2–1.4, LAZ and local COPC files whose coordinates are in metres after applying scale and offset. The [CLI](../point-clouds.md) assigns the program's frame tag to the data. Check the units, axis order and vertical datum before running the program. Matching frame tags establish only that the identifiers agree.
 
 | Source | What to check |
 | --- | --- |
@@ -88,7 +88,7 @@ The [reader](../../src/input.rs) accepts uncompressed LAS 1.2–1.4 files whose 
 
 In GeoCPU 2.3, [GFIT](../isa.md#local-plane-fitting) selects the K nearest addresses and estimates the plane normal from the eigenvector associated with the smallest eigenvalue of the scatter matrix. The [Point Cloud Library tutorial](https://pointclouds.org/documentation/tutorials/normal_estimation.html) explains how neighbourhood size affects estimates near surface boundaries. [GPLANAR](../../examples/fit.geo) compares the root mean square distance to the plane with a specified tolerance.
 
-In the [Illinois survey](../benchmark.md#surface-analysis-on-illinois-lidar), 8,787 of the 8,952 missed building points had a fit residual above 100 mm. Two follow-up experiments could test a smaller K and a robust fit near the edges of roof planes. Track the number of false positives on vegetation in each experiment.
+In the [Illinois survey](../benchmark.md#surface-analysis-on-illinois-lidar), 8,787 of the 8,952 missed building points had a fit residual above 100 mm. The [3.0 experiments](../benchmark.md#geocpu-30-reconstruction) test smaller neighbourhoods, robust fitting and local plane support. The final evaluation includes the number of false positives on vegetation.
 
 In [roof.geo](../../examples/roof.geo), three points define a plane with a slope of 26.565051° and a downslope azimuth of 90°. For measured data, the first step is to identify which points belong to the same roof face.
 

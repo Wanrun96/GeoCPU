@@ -6,6 +6,8 @@ Choose a Cartesian frame and check that all three axes and the vertical referenc
 
 ## Run the six-point example
 
+Run `cargo fetch --locked` once before the offline examples. See the [3.0 guide](guide-3.0.md) for reconstruction and OBJ export.
+
 ```sh
 cargo run --release --locked --offline -- batch examples/radius.geo examples/points.csv
 ```
@@ -40,7 +42,9 @@ For a file where class 6 denotes buildings, run this command.
 cargo run --release --locked --offline -- batch site.geo survey.las --las-metres --class 6 --summary
 ```
 
-The explicit `--las-metres` flag confirms that XYZ is in metres after applying the LAS scale and offset. The reader supports uncompressed LAS 1.2–1.4 with valid point formats for the file version. Decompress LAZ first. The reader uses XYZ and the classification code, ignores other attributes and keeps flagged records when their class matches. Formats 0–5 have five class bits. Formats 6–10 use an entire byte. Omit `--class` to process every point.
+The explicit `--las-metres` flag confirms that XYZ is in metres after applying the LAS scale and offset. The reader supports LAS 1.2–1.4, LAZ and local [COPC 1.0](https://copc.io/) files. The Rust [laz decoder](https://crates.io/crates/laz) handles compressed records. A compressed 1.4 file can mirror a nonzero extended count in the legacy field. A conflicting count fails. The reader uses XYZ and the classification code, ignores other attributes and keeps flagged records when their class matches. Formats 0–5 have five class bits. Formats 6–10 use an entire byte. Omit `--class` to process every point.
+
+Use `--box-mm X0 Y0 Z0 X1 Y1 Z1` to select an inclusive box in any cloud. In [COPC](../src/input/copc.rs) the reader traverses hierarchy pages, includes internal nodes, checks each chunk against the LAZ table and seeks past disjoint chunks. The final test uses rounded integer millimetres. The implementation retains the hierarchy and chunk table in memory. A CSV, LAS or ordinary LAZ crop scans the input. All row IDs refer to physical input order. A crop restricts the searchable cloud for KNN and fits, so include extra space near tile boundaries if neighbours outside the region matter.
 
 The reader computes `round((raw * scale + offset) * 1000)` in binary64 and rejects nonfinite or out-of-range results. Rounding is to the nearest millimetre, with exact halves away from zero. Submillimetre detail and precision near floating-point limits may be lost. Supply integer CSV when exact original millimetres are required.
 
@@ -71,11 +75,13 @@ query,rank,x_mm,y_mm,z_mm,distance_m
 - `query` is the zero-based query row. `rank` starts at 1 for each query. XYZ identifies the address. Distances are displayed in metres. The order uses exact integer squared distances followed by X, Y and Z, even if the printed distances round to the same value.
 - LAS filtering happens before indexing. Repeated coordinates, including duplicates after rounding to millimetres, form one address. A query equal to a stored address returns it first. To search only for other points, request one extra result and remove the exact match if present.
 - The CLI returns up to K distinct keys per query. It reports an error for an empty cloud or empty class selection. An empty query file with a valid header produces only the output header. Check the process exit code before using redirected output.
-- `knn` keeps the selected unique addresses and their index in RAM. Queries stream through that index. Memory grows with the cloud and the requested result count. The block size limit for `batch` does not apply. Both tools use the same LAS decoder. Decompress LAZ before invoking the Rust CLI.
+- `knn` keeps the selected unique addresses and their index in RAM. Queries stream through that index. Memory grows with the cloud and the requested result count. The block size limit for `batch` does not apply. Both tools use the same LAS and LAZ decoder.
 
 The [LiDAR check](benchmark.md#k-nearest-addresses-on-usgs-lidar) exercises the command and the separate [GKNN instruction](isa.md#k-nearest-addresses) on real returns.
 
 ## Local surface analysis
+
+The default fit retains 2.3 semantics. Add `--robust` with K between 3 and 255 to try a consensus fit and smaller neighbourhoods. This command reports individual local fits. For context filtering and mesh generation use [reconstruct](guide-3.0.md).
 
 ```sh
 cargo run --release --locked --offline -- surface examples/surface/cloud.csv examples/surface/queries.csv 6 --ground examples/surface/ground.csv

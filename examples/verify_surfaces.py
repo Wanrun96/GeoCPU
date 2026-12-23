@@ -23,10 +23,15 @@ NODES = {
     "11-1524-707-1023": "d55a4398a630855d4208da0be7dac257bb2800c328b786af15933d52a99e63f6",
 }
 K = 16
-HOLDOUT = {
+VALIDATION = {
     "10-764-370-511": "a3dbfca4ac2d69d99a409f10606da44d0d59d386467fa08d7fc72a81779745e2",
     "11-1511-746-1023": "8e0ca83c2209a08ddffe88e10f0de7a70fdb81e779485dca304f59d493a68493",
     "11-1524-706-1023": "897121772dfcd02b33ee14b5df466240187606a0a3ef1b418824b173f12d4a28",
+}
+HOLDOUT = {
+    "10-764-372-511": "9259423bb2586dfc0b39ba360386bef41cd5e2f75cf8a43d30a83676f6adb7aa",
+    "11-1511-748-1023": "f7b406af727ff13eb8ea294c50904a235fa53e757f22bd420a5324061943e5ec",
+    "11-1524-708-1023": "97fb40e833aa468d3cfd49a6959eed3d5a1e82422b53389004ebdc19f199dec8",
 }
 HEADER = "x_mm,y_mm,z_mm"
 
@@ -40,7 +45,7 @@ def load(node, directory, download):
             data = response.read()
     else:
         raise FileNotFoundError(f"{path} missing. Pass --download to cache the samples.")
-    if hashlib.sha256(data).hexdigest() != (NODES | HOLDOUT)[node]:
+    if hashlib.sha256(data).hexdigest() != (NODES | VALIDATION | HOLDOUT)[node]:
         raise ValueError(f"{node} does not match the reference SHA-256")
     if not path.exists():
         directory.mkdir(parents=True, exist_ok=True)
@@ -171,12 +176,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--directory", type=Path, default=Path("target/surfaces"))
-    parser.add_argument("--holdout", action="store_true", help="use three adjacent evaluation nodes")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--validation", action="store_true", help="use adjacent nodes at Y minus one")
+    group.add_argument("--holdout", action="store_true", help="use final evaluation nodes at Y plus one")
     parser.add_argument("--download", action="store_true", help="cache missing LAZ files")
     parser.add_argument("--output", type=Path, help="keep inputs and predictions in a new directory")
     args = parser.parse_args()
     all_labels, all_predictions = [], []
-    nodes = HOLDOUT if args.holdout else NODES
+    nodes = HOLDOUT if args.holdout else VALIDATION if args.validation else NODES
     with tempfile.TemporaryDirectory() as tmp:
         folder = args.output or Path(tmp)
         if args.output:

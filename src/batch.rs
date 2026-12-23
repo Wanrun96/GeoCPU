@@ -58,7 +58,7 @@ impl PointBlock {
     }
 }
 
-fn offsets(origin: Point, p: Point) -> Option<[i32; 3]> {
+pub(crate) fn offsets(origin: Point, p: Point) -> Option<[i32; 3]> {
     let mut local = [0; 3];
     for (i, x) in local.iter_mut().enumerate() {
         *x = i32::try_from(i128::from(p.mm[i]) - i128::from(origin.mm[i])).ok()?;
