@@ -13,6 +13,13 @@ pub struct PlaneFit {
 }
 
 impl PlaneFit {
+    /// Height in millimetres relative to the supplied point, at its XY.
+    pub fn elevation_delta_mm(&self, point: Point) -> Res<Option<f64>> {
+        same(self.origin.frame, point.frame)?;
+        let n = self.normal.xyz();
+        Ok((n[2] != 0.0).then(|| -projection(self.origin, self.center_mm, n, point) / n[2]))
+    }
+
     /// Perpendicular distance from a position to the fitted plane.
     pub fn distance(&self, point: Point) -> Res<Metres> {
         same(self.origin.frame, point.frame)?;

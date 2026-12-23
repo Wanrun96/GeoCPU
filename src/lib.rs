@@ -21,6 +21,8 @@ mod cpu;
 mod ground;
 mod memory;
 mod program;
+mod robust;
+mod roof;
 mod surface;
 
 pub use alu::{AreaVector, Bounds, Degrees, GeoAlu, Metres, Normal, Point, Radius, Vector};
@@ -29,6 +31,8 @@ pub use cpu::Cpu;
 pub use ground::{GroundModel, SurfaceClass};
 pub use memory::GeoRam;
 pub use program::Program;
+pub use robust::Consensus;
+pub use roof::{Roof, RoofOptions, RoofSample, Seam, SeamKind, Survey};
 pub use surface::PlaneFit;
 
 type Res<T> = Result<T, String>;

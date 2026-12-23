@@ -16,7 +16,7 @@ const HELP: &str = concat!(
   geocpu batch PROGRAM.geo POINTS.las --las-metres [--class N] [--summary]
   geocpu knn POINTS.csv QUERIES.csv K
   geocpu knn POINTS.las QUERIES.csv K --las-metres [--class N]
-  geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N]
+  geocpu surface POINTS.csv QUERIES.csv K [--ground GROUND.csv] [--rms-mm N] [--robust]
   geocpu surface POINTS.las QUERIES.csv K --las-metres [--class N] [--ground GROUND.csv] [--rms-mm N]
 
 CSV requires x_mm,y_mm,z_mm. LAS requires uncompressed metric XYZ.
@@ -162,16 +162,19 @@ struct Options {
     summary: bool,
     ground: Option<OsString>,
     tolerance: Radius,
+    robust: bool,
 }
 
 impl Options {
     fn parse(flags: &[OsString], mode: Mode) -> Result<Self, String> {
         let (mut las, mut summary, mut class) = (false, false, None);
         let (mut ground, mut tolerance) = (None, None);
+        let mut robust = false;
         let mut iter = flags.iter();
         while let Some(flag) = iter.next() {
             match flag.to_str() {
                 Some("--summary") if mode == Mode::Batch => summary = true,
+                Some("--robust") if mode == Mode::Surface && !robust => robust = true,
                 Some("--ground") if mode == Mode::Surface && ground.is_none() => {
                     ground = Some(iter.next().ok_or("expected --ground GROUND.csv")?.clone());
                 }
@@ -204,6 +207,7 @@ impl Options {
             summary,
             ground,
             tolerance: Radius(tolerance.unwrap_or(100)),
+            robust,
         })
     }
 
@@ -258,7 +262,7 @@ fn spatial_query(
             .as_deref()
             .map(|path| read_ground(Path::new(path)))
             .transpose()?;
-        write_surfaces(&mut ram, input, k, ground, opts.tolerance, out)
+        write_surfaces(&mut ram, input, k, ground, &opts, out)
     } else {
         write_neighbors(&mut ram, input, k, out)
     };
@@ -284,16 +288,22 @@ fn write_surfaces(
     queries: impl io::BufRead,
     k: usize,
     mut ground: Option<GroundModel>,
-    tolerance: Radius,
+    opts: &Options,
     mut out: impl Write,
 ) -> io::Result<()> {
+    let tolerance = opts.tolerance;
     writeln!(
         out,
         "query,nx,ny,nz,rms_m,slope_deg,aspect_deg,above_ground_m,surface"
     )?;
     input::csv(queries, |id, mm| {
         let q = Point { frame: 1, mm };
-        let Some(fit) = ram.fit_plane(q, k).map_err(io::Error::other)? else {
+        let result = if opts.robust {
+            ram.adaptive_plane(q, k, tolerance)
+        } else {
+            ram.fit_plane(q, k)
+        };
+        let Some(fit) = result.map_err(io::Error::other)? else {
             return writeln!(out, "{id},,,,,,,,degenerate");
         };
         let height = match &mut ground {
