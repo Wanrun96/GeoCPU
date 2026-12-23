@@ -1,0 +1,21 @@
+cff-version: "1.2.0"
+message: "Please cite GeoCPU with the version and commit you examined. See LICENSE for usage rights."
+type: software
+title: "GeoCPU"
+version: "2.3.0"
+authors:
+  - name: "Anton (@Wanrun96)"
+    website: "https://github.com/Wanrun96"
+repository-code: "https://github.com/Wanrun96/GeoCPU"
+url: "https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3"
+license-url: "https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/LICENSE"
+abstract: "A Rust virtual machine for 3D geometry in which a point can serve as both a typed operand and a memory address. The project explores spatial indexing, LiDAR point clouds and programmable spatial filters in SystemVerilog."
+keywords:
+  - spatial computing
+  - computational geometry
+  - geospatial data
+  - virtual machine
+  - Rust
+  - LiDAR
+  - point clouds
+  - FPGA

@@ -1,8 +1,14 @@
-# Streaming spatial filter
+# GeoCPU 2.3 · Streaming spatial filter
 
-This experiment implements the two mask-producing instructions in the [GeoCPU ISA](../docs/isa.md). It checks whether the same boundary decisions can be made with bounded-width integer logic. The Rust CLI runs on the host. This module has no instruction decoder for full programs, memory controller, board wrapper or device driver.
+[Project](../README.md) · [Instruction set](../docs/isa.md) · [Testbench](tb.sv) · [License](../LICENSE)
+
+The [SystemVerilog filter](geo_filter.sv) tests points against a closed box or sphere. For compound queries and a programmable instruction memory, see the [3.0 hardware guide](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/rtl/README.md).
+
+With a 5,000 mm radius, the [sample](../examples/points.csv) at (3000, 4000, 0) mm lies exactly on the sphere and passes. Adding 1 mm in Z puts the next sample outside. The experiment checks those inclusive boundary rules in bounded-width integer logic. The Rust CLI runs on the host. This module has no instruction decoder for full programs, memory controller, board wrapper or device driver.
 
 ## Reproduce the checks
+
+These commands document the author’s experiments. See [permissions](../LICENSE) before building or running the code.
 
 Run these commands from the repository root with Rust, Icarus Verilog and optionally Yosys on PATH. The final command includes the first two checks and can take several minutes.
 

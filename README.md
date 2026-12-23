@@ -1,10 +1,25 @@
-# GeoCPU
+# GeoCPU 2.3
 
-[По-русски](README.ru.md) · [Instruction set](docs/isa.md) · [Benchmarks](docs/benchmark.md) · [All rights reserved](LICENSE)
+[По-русски](README.ru.md) · [Examples](examples/README.md) · [Instruction set](docs/isa.md) · [LiDAR evaluation](docs/benchmark.md#surface-analysis-on-illinois-lidar) · [Research](docs/literature/README.md) · [License](LICENSE)
 
-GeoCPU is an experimental **Rust virtual machine for 3D geometry**. A point can be both a value in a register and a **memory address**. For example, a program can use the coordinates of a survey station to look up a point on the roof directly above it.
+**GeoCPU 2.3 is a Rust virtual machine for 3D geometry and LiDAR surface analysis.** A point can be a memory address. `GKNN` finds nearby addresses, `GFIT` estimates a plane and `GPLANAR` checks the fit against a tolerance.
 
-The [`main` branch](https://github.com/Wanrun96/GeoCPU/tree/main) contains **GeoCPU 0.2**. The [**2.3 development branch**](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3) adds indexed spatial queries, LiDAR point cloud processing and local plane fitting.
+This branch measures local surface patches. See [GeoCPU 3.0](https://github.com/Wanrun96/GeoCPU/tree/feat/geocpu-3.0) for building reconstruction, LAZ and COPC input and the programmable FPGA core. [Compare versions](https://github.com/Wanrun96/GeoCPU/blob/main/docs/README.md).
+
+## Why does the ridge fail the plane test?
+
+The [point cloud tools](docs/point-clouds.md) read integer CSV and uncompressed metric LAS 1.2–1.4. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
+
+In the [two-slope example](examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
+
+| Query location | Downhill direction | Local classification |
+| --- | --- | --- |
+| West face | 270° west | `roof_candidate` |
+| East face | 90° east | `roof_candidate` |
+| Ridge | Undefined | `rough` |
+| Level ground | Undefined | `terrain_candidate` |
+
+These labels describe small patches. The [Illinois LiDAR evaluation](docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
 
 ## How steep is the roof?
 
@@ -41,30 +56,16 @@ The frame and all three coordinates match, so `LOAD` retrieves the roof point. T
 
 The [assembler](src/program.rs) checks operand types. The [interpreter](src/cpu.rs) rejects calculations that mix coordinate frames. Both examples use local Cartesian coordinates. GeoCPU expects geographic coordinates to be projected into a metric frame first.
 
-## LiDAR point clouds in 2.3
-
-The [point cloud tools](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/point-clouds.md) read integer CSV and uncompressed metric LAS 1.2–1.4. They can filter points by radius or bounding box, find the *k* nearest neighbours and fit a plane to a neighbourhood.
-
-In the [two-slope example](https://github.com/Wanrun96/GeoCPU/tree/feat/surfaces-2.3/examples/surface), GeoCPU estimates height from ground controls and fits a plane to the six points nearest each query. On either roof face, all six points lie on one plane. At the ridge, they span both faces. The root mean square distance to the fitted plane rises to **471 mm**, above the **100 mm** threshold.
-
-| Query location | Downhill direction | Local classification |
-| --- | --- | --- |
-| West face | 270° west | `roof_candidate` |
-| East face | 90° east | `roof_candidate` |
-| Ridge | Undefined | `rough` |
-| Level ground | Undefined | `terrain_candidate` |
-
-These labels describe small patches. The [Illinois LiDAR evaluation](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/benchmark.md#surface-analysis-on-illinois-lidar) compares them with survey classifications and documents missed points and false positives.
-
 ## Further reading
 
-- [GeoCPU 0.2 guide](https://github.com/Wanrun96/GeoCPU/blob/main/docs/guide-0.2.md) covers typed registers, instruction traces and comparisons with direct Rust calls.
-- [GeoCPU 2.3 guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/guide-2.3.md) covers branches, batch execution, spatial indexing and surface analysis.
-- [FPGA experiment](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/rtl/README.md) compares a standalone SystemVerilog spatial filter with the Rust implementation.
-- The [research guide](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/README.md) links GeoCPU experiments to papers on spatial indexing and point cloud processing. The [BibTeX file](https://github.com/Wanrun96/GeoCPU/blob/feat/surfaces-2.3/docs/literature/geocpu.bib) lists all 26 references.
+- The [2.3 guide](docs/guide-2.3.md) covers instruction traces, branches, batch execution and GeoRAM indexing.
+- The [SystemVerilog filter](rtl/README.md) implements two spatial predicates. The [3.0 branch](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/rtl/README.md) adds a programmable core.
+- The [research guide](docs/literature/README.md) connects published methods to the experiments on this branch. See [26 references in BibTeX](docs/literature/geocpu.bib) or [cite GeoCPU 2.3](CITATION.cff).
 
-## License
+## Author and permissions
 
-© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96). **[All rights reserved](LICENSE).**
+© 2026 [Anton (@Wanrun96)](https://github.com/Wanrun96) · [All rights reserved](LICENSE)
 
-You may read the source and documentation on GitHub. Beyond the rights granted by GitHub's terms and applicable law, running, copying, modifying or redistributing the project requires prior written permission from the author.
+You may read the source, examples and documentation on GitHub. Building, running, copying, modifying, redistributing or incorporating GeoCPU into another project requires prior written permission. Rights under applicable law and the [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#d-user-generated-content), including forks on GitHub, remain in effect.
+
+[Request permission](https://github.com/Wanrun96/GeoCPU/issues/new?title=GeoCPU%20permission%20request) with the version and intended use. Issues are public, so leave out confidential details.

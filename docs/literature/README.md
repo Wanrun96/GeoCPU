@@ -1,14 +1,22 @@
-# GeoCPU research guide
+# GeoCPU 2.3 research guide
 
-[Project](../../README.md) · [Instruction set](../isa.md) · [Benchmarks](../benchmark.md) · [26 references in BibTeX](geocpu.bib)
+[Project](../../README.md) · [Instruction set](../isa.md) · [Benchmarks](../benchmark.md) · [26 references in BibTeX](geocpu.bib) · [Cite GeoCPU](../../CITATION.cff)
 
-**How can we speed up queries after a write while keeping every new point visible?** Start with section III of [ikd-Tree](https://arxiv.org/abs/2102.10808) and figure 2 of [BDL-tree](https://arxiv.org/abs/2112.06188). The papers describe two ways to update a spatial index. GeoCPU includes a [reproducible experiment](../../examples/updates.rs) for comparing them.
+**How does a clean ridge get labelled rough?** The [surface example](../point-clouds.md#local-surface-analysis) fits one plane across two faces. See [section 5](#5-from-three-points-to-a-roof-slope) for the numerical test and the [3.0 research guide](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/docs/literature/README.md) for the later reconstruction experiments.
 
-The baseline is [`77f0db4`](https://github.com/Wanrun96/GeoCPU/tree/77f0db47869959b6221ab5bd1bb53e0fba4ccd7f) on the `feat/geocpu-2.0` branch. The first section also covers the [GeoCPU 2.1 results](../benchmark.md#nearest-address-queries-after-writes).
+| Topic | What to inspect |
+| --- | --- |
+| [GeoRAM](#1-what-does-it-cost-to-add-a-point-to-georam) | Search latency immediately after a write and the cost of merging trees |
+| [Types and hardware](#2-geometric-types-and-hardware-instructions) | Coordinate frames, integer precision and the streaming filter |
+| [Batch processing](#3-when-does-packing-coordinates-pay-off) | Time spent packing XYZ compared with time spent computing |
+| [LiDAR formats](#4-checking-lidar-input) | Scale, offsets, classifications and half-millimetre rounding |
+| [Surface normals](#5-from-three-points-to-a-roof-slope) | Neighbourhood size and sensitivity to noise |
 
-**Finding the papers.** If this directory contains a local `pdf` folder, open `pdf/index.html` in a browser to search by author, GeoCPU instruction or DOI. Git excludes the local catalogue and PDFs. In a fresh clone, use the [bibliography](geocpu.bib). The `doi` field identifies the publication and the `url` field points to a copy of the text or the source page. Each citation key matches the local PDF filename without the extension. Preprints may differ in layout and page numbering.
+Use the [BibTeX file](geocpu.bib) to look up authors, DOIs and source links. PDFs and local catalogues stay outside the repository. Papers describe related methods. The linked GeoCPU measurements come from this project's own tests.
 
 ## 1. What does it cost to add a point to GeoRAM?
+
+Start with section III of [ikd-Tree](https://arxiv.org/abs/2102.10808) and figure 2 of [BDL-tree](https://arxiv.org/abs/2112.06188). Compare the update strategies with the [GeoCPU experiment](../../examples/updates.rs), which measures the 2.0 and 2.1 implementations. The baseline is [the 2.0 snapshot at `77f0db4`](https://github.com/Wanrun96/GeoCPU/tree/77f0db47869959b6221ab5bd1bb53e0fba4ccd7f).
 
 In GeoCPU 2.0, each frame stored its values in a `BTreeMap`. The `LOAD` instruction looked up an exact address. For up to 16 keys, `GNEAR` scanned the keys directly. For larger sets, it built a k-d tree. Overwriting a value preserved the tree. Inserting a new address forced the next query to rebuild the entire tree.
 
@@ -53,7 +61,7 @@ A position tagged with a coordinate frame can serve as both an operand and a mem
 | Paper | Ideas to test |
 | --- | --- |
 | [Geisler et al. · Gator (2020)](https://doi.org/10.1145/3428241), § 3–4 | A type records the object kind, reference frame and representation. Try detecting incompatible frames in constants at assembly time while keeping run-time checks for input data. |
-| [Han et al. · PointISA (MICRO 2025)](https://doi.org/10.1145/3725843.3756122) | The [abstract](https://eurekamag.com/research/100/189/100189630.php) describes instructions for Euclidean distance and sorting. Before comparing them with `GDIST`, fix the number of points and centres, the bit width and the required outputs. This entry draws only on the abstract and bibliographic record. |
+| [Han et al. · PointISA (MICRO 2025)](https://doi.org/10.1145/3725843.3756122) | The [MICRO program](https://www.microarch.org/micro58/program/) lists PointISA as an instruction set extension for point cloud analytics. For a meaningful comparison with GeoCPU, fix the task, numeric precision, input size and required outputs first. |
 | [Becker et al. · K-D Bonsai (ISCA 2023)](https://arxiv.org/abs/2302.00361) | The design detects precision loss during compression and recomputes affected results. GeoCPU's local `i32` offsets are exact when they fit in the block. For new formats, measure how often computation falls back to full precision and count errors at the sphere boundary. |
 | [Becker et al. · Caravan (ISCA 2025)](https://doi.org/10.1145/3695053.3731075), § 3 | Nearby queries often follow similar branches. On a fixed frame, compare spatially grouped queries with a random permutation. Include the time to group the queries and restore the original result order. |
 | [Heinzle et al. · A Hardware Processing Unit for Point Sets (2008)](https://doi.org/10.2312/EGGH/EGGH08/021-031) | The authors separate neighbour search from local processing on an FPGA. The [GeoCPU filter](../../rtl/README.md) implements `GWITHIN` and `GINSIDE`. On hardware, measure transfer time, stalls and accepted results per second separately. |
@@ -88,7 +96,7 @@ The [reader](../../src/input.rs) accepts uncompressed LAS 1.2–1.4 files whose 
 
 In GeoCPU 2.3, [GFIT](../isa.md#local-plane-fitting) selects the K nearest addresses and estimates the plane normal from the eigenvector associated with the smallest eigenvalue of the scatter matrix. The [Point Cloud Library tutorial](https://pointclouds.org/documentation/tutorials/normal_estimation.html) explains how neighbourhood size affects estimates near surface boundaries. [GPLANAR](../../examples/fit.geo) compares the root mean square distance to the plane with a specified tolerance.
 
-In the [Illinois survey](../benchmark.md#surface-analysis-on-illinois-lidar), 8,787 of the 8,952 missed building points had a fit residual above 100 mm. Two follow-up experiments could test a smaller K and a robust fit near the edges of roof planes. Track the number of false positives on vegetation in each experiment.
+In the [Illinois survey](../benchmark.md#surface-analysis-on-illinois-lidar), 8,787 of the 8,952 missed building points had a fit residual above 100 mm. The [3.0 evaluation](https://github.com/Wanrun96/GeoCPU/blob/feat/geocpu-3.0/docs/benchmark.md#geocpu-30-reconstruction) revisits this problem with adaptive neighbourhoods and a robust fit. Its results are reported separately from this branch.
 
 In [roof.geo](../../examples/roof.geo), three points define a plane with a slope of 26.565051° and a downslope azimuth of 90°. For measured data, the first step is to identify which points belong to the same roof face.
 
