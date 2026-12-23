@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="384" viewBox="0 0 1000 384" role="img" aria-labelledby="title description">
+  <title id="title">GeoCPU · examples/roof.geo</title>
+  <desc id="description">The roof drops 3 metres across 6 metres eastward. The 8 metre northern edge stays level. The normal N0 gives a slope of 26.565051 degrees and a downhill aspect of 90 degrees.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="0.5">
+      <stop stop-color="#10293b"/>
+      <stop offset="1" stop-color="#091727"/>
+    </linearGradient>
+    <linearGradient id="roof" x2="0.8" y2="1">
+      <stop stop-color="#1b9f9e"/>
+      <stop offset="1" stop-color="#14476b"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.1" fill="#aec9dd" opacity=".17"/>
+    </pattern>
+  </defs>
+  <rect width="1000" height="384" rx="14" fill="url(#background)"/>
+  <rect x="14" y="12" width="598" height="360" fill="url(#dots)"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3f9ff">
+    <!-- Each metre projects to (54, 6) east, (20, -14) north and (0, -36) up. -->
+    <g stroke-linejoin="round" stroke-linecap="round">
+      <path d="M104 173V281L428 317Z" fill="#11354b" stroke="#7199b4" stroke-width="1.6" stroke-dasharray="6 6"/>
+      <path d="M104 173L264 61L588 205L428 317Z" fill="url(#roof)" stroke="#77e6da" stroke-width="2.5"/>
+      <path d="M158 197l160 -112 M212 221l160 -112 M266 245l160 -112 M320 269l160 -112 M374 293l160 -112
+               M124 159l324 144 M144 145l324 144 M164 131l324 144 M184 117l324 144 M204 103l324 144 M224 89l324 144 M244 75l324 144"
+            fill="none" stroke="#a2f5ee" stroke-width="1.3" opacity=".42"/>
+      <path d="M104 173L264 61L428 317Z" fill="#5cf1c7" fill-opacity=".08" stroke="#befff2" stroke-width="2"/>
+      <g fill="#eafffb" stroke="#0a3445" stroke-width="4">
+        <circle cx="104" cy="173" r="8"/>
+        <circle cx="428" cy="317" r="8"/>
+        <circle cx="264" cy="61" r="8"/>
+      </g>
+      <!-- Unit normal parallel to (1, 0, 2). -->
+      <path d="M346 189L427 90" stroke="#ffd088" stroke-width="5"/>
+      <path d="M435 80L428 105L411 91Z" fill="#ffd088"/>
+      <circle cx="346" cy="189" r="5" fill="#ffd088"/>
+      <g stroke="#99baca" stroke-width="1.5" fill="none">
+        <path d="M78 142L139 99 M177 73L238 30 M74 136l8 12 M234 24l8 12"/>
+        <path d="M76 173V205 M76 249V281 M70 173h12 M70 281h12"/>
+        <path d="M104 307L235 321.56 M297 328.44L428 343 M105 300l-2 14 M429 336l-2 14"/>
+      </g>
+    </g>
+    <g font-size="23" font-weight="bold">
+      <text x="32" y="179">P0</text>
+      <text x="447" y="335">P1</text>
+      <text x="266" y="43">P2</text>
+      <text x="449" y="86" fill="#ffd088">N0</text>
+    </g>
+    <g font-size="21" fill="#d2e7f2" text-anchor="middle">
+      <text x="158" y="92">8 m</text>
+      <text x="74" y="234">3 m</text>
+      <text x="266" y="332">6 m</text>
+    </g>
+    <path d="M630 40V344 M678 192H950" stroke="#305064" stroke-width="1.5"/>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="25" font-weight="bold" fill="#69e1ce">
+      <text x="678" y="87">GSLOPE<tspan x="887" fill="#b3cde0">A0</tspan></text>
+      <text x="678" y="248">GASPECT<tspan x="887" fill="#b3cde0">A1</tspan></text>
+    </g>
+    <path d="M813 79h47l-7 -7m7 7l-7 7 M813 240h47l-7 -7m7 7l-7 7" fill="none" stroke="#85a6be" stroke-width="2"/>
+    <g font-size="48" font-weight="bold">
+      <text x="675" y="146">26.565051°</text>
+      <text x="675" y="307">90°</text>
+    </g>
+    <circle cx="890" cy="293" r="29" fill="none" stroke="#6b91a9" stroke-width="1.5"/>
+    <path d="M890 257v10 M890 319v10 M854 293h10" stroke="#90b6c8" stroke-width="2"/>
+    <path d="M913 293l-39 -10 6 10 -6 10Z" fill="#ffd088"/>
+    <text x="929" y="301" font-size="22" font-weight="bold" fill="#ffd088">E</text>
+  </g>
+</svg>
